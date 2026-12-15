@@ -6,6 +6,10 @@
 
 # Changelog
 
+## 0.0.5
+
+- The first release on PyPI and npm together: 0.0.3 and 0.0.4 reached npm alone.
+
 ## 0.0.4
 
 - The release of 0.0.3 again: 0.0.3 reached npm alone, PyPI refused it.
