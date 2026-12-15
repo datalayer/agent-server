@@ -1,0 +1,145 @@
+---
+sidebar_position: 7
+title: TypeScript client
+slug: /client
+---
+
+# TypeScript client
+
+Agent Server on Datalayer keeps what reaches your published agents, your
+connected websites (their keys, their proof, what agents did there, their
+agent enrichment), and the Shield's decisions: the tools, the permissions, the
+approvals waiting for a person and the signed receipts. The TypeScript client
+asks it for them: one function for each route, typed, with no framework. It
+runs in a browser, in Node (an Electron main process, a VS Code extension
+host) and in a worker.
+
+It is the `client` entry of the `@datalayer/agent-server` package on npm, which
+has no dependency.
+
+```bash
+npm install @datalayer/agent-server
+```
+
+Its sources are in this repository (`src/client`). From a checkout:
+
+```bash
+npm install
+npm run build:lib     # src/client → lib/client
+npm test              # the client's tests, against a fake fetch
+```
+
+## Ask
+
+Every function takes the client's options first: where Datalayer answers, the
+caller's token, and optionally the `fetch` to ask with.
+
+```ts
+import { listApprovals, readServerTraffic, readSites, resolveApproval, ServerRefused } from '@datalayer/agent-server/client';
+
+const client = {
+  baseUrl: 'https://<your Datalayer address>',
+  getToken: () => readTheTokenFromYourStore(),   // or token: '…' for a fixed one
+};
+
+const traffic = await readServerTraffic(client, 30);
+console.log(traffic.last7.turns, traffic.intents);
+
+const { sites, connected } = await readSites(client);
+
+const waiting = await listApprovals(client, { status: 'pending' });
+for (const hold of waiting.items) {
+  await resolveApproval(client, hold.id, 'deny', 'Not this week.');
+}
+```
+
+`getToken` is read at each request, so a renewed token is used without making
+the client again. `fetch` defaults to the platform's; give your own to add a
+proxy, a timeout or a test double.
+
+## Traffic and agent files
+
+| What | Function |
+| --- | --- |
+| What reached your published agents: requests a day, the ways they came, what callers came for, how they said it went | `readServerTraffic(client, days?, deploymentUid?)` |
+| The files one hosted agent serves, each read now | `readDiscovery(client, deploymentUid)` |
+
+`intentRowsOf`, `viaRowsOf`, `turnsADay` and `totalTurns` read a traffic
+answer for a list or a chart.
+
+## Websites
+
+| What | Function |
+| --- | --- |
+| Your websites, and whether one is connected | `readSites(client)`, `readSite(client, uid)` |
+| Add or remove a website | `addSite(client, origin)`, `removeSite(client, uid)` |
+| Check its DNS TXT record now | `checkSite(client, uid)` |
+| Its site keys (a new key's secret is said once) | `readSiteKeys`, `createSiteKey`, `revokeSiteKey` |
+| What agents read and called there | `readSiteReads(client, uid, days?)` |
+| Each file the Agent Server serves, read now | `readSiteLive(client, uid)` |
+| The generated `agent-server.yaml` | `readSiteConfig(client, uid, 'middleware' \| 'proxy')` |
+| Its [agent enrichment](/enrichment) | `readSiteEnrichment(client, uid)`, `setSiteEnrichment(client, uid, { deploymentUid, paths })` |
+
+Everything a website reports (a path, an agent's name, a tool) was sent by a
+server Datalayer does not run. The client reads it as text, and `pageLink(origin,
+path)` builds a link to a page only on the website's own proven origin.
+`pathsOf` and `pathsProblem` read and check the paths typed for the agent
+enrichment; `websiteConnected(sites)` says whether a proven website sent an
+event in the last 7 days.
+
+## Tools, permissions, approvals, receipts
+
+| What | Function |
+| --- | --- |
+| Every tool you reach, with the Shield's decision | `listTools(client)` |
+| Approve a tool's definition as it is now | `approveTool(client, tool, digest)` |
+| A level's word on each tool | `readPermissions(client, level?, subject?)` |
+| Allow, ask about or deny a tool (`inherit` clears it) | `setPermission(client, { level, subject, tool, decision })` |
+| The calls held for a person | `listApprovals(client, filters?)` |
+| Settle one | `resolveApproval(client, holdId, 'allow' \| 'deny', note?)` |
+| The signed receipts | `listReceipts(client, filters?)` |
+| Verify a chain of receipts | `verifyReceipts(client, target, scope?)` |
+| The keys receipts verify with | `readReceiptKeys(client, agent?)` |
+| The counts by decision, tool, server and agent | `readTelemetry(client, filters?)` |
+
+These answers are given as the service writes them: a receipt is a signed
+document, and converting its keys would change what it says.
+
+## Activity, audit, policy, alerts
+
+| What | Function |
+| --- | --- |
+| Clients, sessions, last calls, today's counts | `readActivity(client, { org })` |
+| The audit ledger, paged, or as a file | `readAudit(client, filters?, page?)`, `exportAudit(client, filters?, 'jsonl' \| 'csv')` |
+| The policy in force, rule by rule | `readPolicy(client, { org, team, agent })` |
+| The alerts that fired | `listAlerts(client, options?)`, `acknowledgeAlert(client, alertUid)` |
+| An organization's overview and usage | `readOrganizationOverview(client, org)`, `readOrganizationUsage(client, org)` |
+
+## Tool approvals
+
+What an agent asked a person before running a tool:
+`listToolApprovals`, `countPendingToolApprovals`, `readToolApproval`,
+`approveToolApproval`, `rejectToolApproval` and `markToolApprovalRead`. The
+person an approval waits on decides it; who decided is written by the service
+from the caller's token.
+
+## Refusals
+
+An answer that is not a success throws `ServerRefused`: its `message` is the
+service's own sentence (after what could not be done, as `The website could not
+be added: …`), its `status` the HTTP status, its `code` the refusal's code when
+the service gives one, its `body` the answer as it came. A success that does
+not hold what was asked throws too: nothing is read as empty by mistake.
+
+```ts
+try {
+  await addSite(client, 'https://shop.example');
+} catch (error) {
+  if (error instanceof ServerRefused && error.status === 429) {
+    show(error.message);
+  }
+}
+```
+
+`serverRequest(client, suffix, { method, body, query })` asks any route of
+Agent Server by its path.

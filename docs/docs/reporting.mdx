@@ -1,0 +1,145 @@
+---
+sidebar_position: 5
+title: Reporting
+slug: /reporting
+---
+
+# Reporting what agents do
+
+The Agent Server can tell a reporting service what AI agents did on your site: which pages they read, which files they fetched, which API and MCP calls they made, and what your policy decided. It is off unless you turn it on, and it never sends anything about the people who visit your site.
+
+## Turn it on
+
+Add a `report` block to `agent-server.yaml`, and put the site key the reporting service gave you (it starts with `dlsk_`) in the environment variable `DATALAYER_AGENT_SERVER_KEY`, or in the one `key_env` names:
+
+```yaml
+report:
+  url: https://reports.example.com/api/ai-agents/v1/server/site-events
+  key_env: DATALAYER_AGENT_SERVER_KEY
+```
+
+```bash
+export DATALAYER_AGENT_SERVER_KEY=dlsk_…   # the site key: never in agent-server.yaml
+agent server site check --config agent-server.yaml
+#   reporting: to reports.example.com, site key present in DATALAYER_AGENT_SERVER_KEY
+```
+
+- `url` is an `https` address (`http` only for `localhost`), with no query string.
+- `key_env` names the variable, `DATALAYER_AGENT_SERVER_KEY` when it is left out; the key itself is not a setting, and a `key:` line is refused.
+- The reporting service accepts a website's events once you have proved the website is yours: it asks for a DNS TXT record named `_datalayer-site.<your host>` holding `datalayer-site=<token>`, the token it gives you.
+- A `report` block whose variable is not set, or empty, stops the Agent Server with a sentence saying so: `report: the environment variable DATALAYER_AGENT_SERVER_KEY holds no site key; set it, or remove the report block`.
+
+Without a `report` block, no reporting code runs at all.
+
+## Which requests count as an AI agent's
+
+Only requests made by AI agents are reported, and every call to your API and to the MCP endpoint. A request is an AI agent's when:
+
+- its `User-Agent` names one of the AI agent families below; or
+- it asks for Markdown (`Accept: text/markdown` ranked above `text/html`, see [Markdown for agents](./markdown.mdx)), or for a page's `.md` address that the Agent Server converts; or
+- it calls the MCP endpoint.
+
+A person's page view (a browser asking for HTML) is never reported.
+
+The families, one list in the package (`agent_server/site/agents.py`), also used for the default `robots.txt`:
+
+| Token in the `User-Agent` | Company | Fetches for | Let in by the default `robots.txt` |
+| --- | --- | --- | --- |
+| `GPTBot` | OpenAI | training | no |
+| `OAI-SearchBot` | OpenAI | search | yes |
+| `ChatGPT-User` | OpenAI | a person's assistant | yes |
+| `ClaudeBot` | Anthropic | training | no |
+| `Claude-SearchBot` | Anthropic | search | yes |
+| `Claude-User` | Anthropic | a person's assistant | yes |
+| `PerplexityBot` | Perplexity | search | yes |
+| `Perplexity-User` | Perplexity | a person's assistant | yes |
+| `Google-Extended` | Google | training | no |
+| `Applebot-Extended` | Apple | training | no |
+| `Bytespider` | ByteDance | training | no |
+| `CCBot` | Common Crawl | training | no |
+| `Amazonbot` | Amazon | training | no |
+| `meta-externalagent` | Meta | training | no |
+| `meta-externalfetcher` | Meta | a person's assistant | yes |
+| `MistralAI-User` | Mistral AI | a person's assistant | yes |
+| `DuckAssistBot` | DuckDuckGo | search | yes |
+| `cohere-ai` | Cohere | training | no |
+
+The token is matched as a whole word, in any case. `Google-Extended` and `Applebot-Extended` are `robots.txt` names only: those companies fetch with their ordinary crawlers, so no request carries them. A `User-Agent` is what a caller says about itself, not a proof: the Agent Server does not verify an agent's identity, so every event says `"verified": false`.
+
+## What is sent
+
+One event per request:
+
+| Field | What it is |
+| --- | --- |
+| `at` | When, in UTC (`2026-12-15T05:15:04.228Z`). |
+| `kind` | `page.read` (an HTML page, or a page sent as Markdown), `file.served` (any other file, the discovery documents included), `api.call` (under `api_prefix`) or `mcp.call` (the MCP endpoint). |
+| `path` | The path only, without the query string, at most 512 characters. |
+| `status` | The HTTP status of the answer. |
+| `agent` | The family from the list above, or `unknown`: letters, digits, `.`, `_` and `-`, at most 64. |
+| `verified` | Always `false`: see above. |
+| `markdown` | `page.read` only: whether the page was sent as Markdown. |
+| `tool` | `mcp.call` only: the tool called. |
+| `decision` | `api.call` and `mcp.call` only: the policy's `allow`, `ask` or `deny`. |
+| `ms` | How long the answer took, in milliseconds. |
+
+A field that does not apply is left out, never sent as `null`. For example, an agent asking for the catalogue as Markdown, GPTBot reading it as HTML, and a refused API call:
+
+```json
+[
+  {"at": "2026-12-15T05:15:04.227Z", "kind": "page.read", "path": "/products", "status": 200,
+   "agent": "unknown", "verified": false, "ms": 5, "markdown": true},
+  {"at": "2026-12-15T05:15:04.228Z", "kind": "page.read", "path": "/products", "status": 200,
+   "agent": "GPTBot", "verified": false, "ms": 0, "markdown": false},
+  {"at": "2026-12-15T05:15:04.229Z", "kind": "api.call", "path": "/api/orders/1", "status": 403,
+   "agent": "unknown", "verified": false, "ms": 0, "decision": "deny"}
+]
+```
+
+GPTBot asked for `/products?utm=x`: the query string is not sent.
+
+## What is never sent
+
+No query string, no request or response body, no header (the `User-Agent` itself is not sent, only the family it names), no IP address, no cookie, no user identifier, and no tool argument. People's page views are not sent at all.
+
+## How it is sent
+
+```text
+POST https://reports.example.com/api/ai-agents/v1/server/site-events
+Authorization: Bearer <site key>
+Content-Type: application/json
+
+{"schema": 1, "site": "https://shop.example.com", "batch_id": "01JF…", "events": [ … ]}
+```
+
+`site` is your `origin`. `batch_id` is a ULID made when the batch is first taken and kept on every retry, so the service counts a batch once even when its answer was lost. The service answers `202` with `{"accepted": n}`.
+
+- Events wait in memory and are sent in the background, every five seconds, or at once when 200 are waiting. A request holds at most 200 events and 256 KB.
+- Sending never slows or breaks your site: a request is answered before its event is sent, and a failure to report is logged, never raised.
+- When the service does not answer, or answers a `5xx`, the events are kept and sent again later, waiting twice as long each time (1 s, 2 s, 4 s… up to 5 minutes). A `429` is sent again after what its `Retry-After` says. Each failure is logged once, with the wait that follows; the key is never logged.
+- A `401` or `403` means the key is revoked or unknown, or the website's domain is not proven: that does not mend by itself. The events are kept (the oldest dropped past the limit below), the key is tried again every 15 minutes, and one line says so in the log until it is accepted again.
+- A `413` or `422` answer drops that batch: sending it again would not change the answer. Events older than 2 days are dropped before a batch is made, since the service refuses a batch that holds one.
+- At most 10,000 events wait. When more arrive, the oldest are dropped, and counted.
+- When the server stops, the events still waiting are sent, for five seconds at most; what is left is dropped, counted and logged.
+
+The proxy starts and stops reporting with itself. With the middleware, your app's server must run the ASGI lifespan (uvicorn does by default) for the last events to be sent when it stops.
+
+## The service's limits
+
+The reporting service accepts, for each site key, at most 60 requests a minute, 20,000 events a day for one key and 50,000 for a website, and at most 200 events and 256 KB in one request; the Agent Server keeps within the per-request limits by itself. An event's time must be within the last 48 hours and not more than 5 minutes ahead of the service's clock, and one request holds events of at most 3 days.
+
+## See how it goes
+
+`agent-server site check` shows the host events go to, and that the key is present. [The console](./console.mdx)'s `GET /api/state` has a `reporting` part: on or off, the host, the last delivery and its status, the last failure, and the events sent, dropped and waiting.
+
+## From Python
+
+The middleware builds its reporter from the configuration. To share it with the console, build it yourself:
+
+```python
+from agent_server.site import AgentServerMiddleware, load_config, reporter_from_config
+
+config = load_config("agent-server.yaml")
+reporter = reporter_from_config(config)  # None without a report block
+app.add_middleware(AgentServerMiddleware, config=config, reporter=reporter)
+```

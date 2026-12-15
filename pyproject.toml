@@ -1,0 +1,144 @@
+# Copyright (c) 2025-2026 Datalayer, Inc.
+#
+# BSD 3-Clause License
+
+[build-system]
+requires = ["hatchling~=1.21"]
+build-backend = "hatchling.build"
+
+[project]
+name = "datalayer_agent_server"
+authors = [{ name = "Datalayer", email = "info@datalayer.io" }]
+dynamic = ["version"]
+readme = "README.md"
+requires-python = ">=3.10"
+keywords = ["AI", "Agents", "Agent-ready", "MCP", "OpenAPI", "llms.txt", "Policy", "Proxy", "Middleware"]
+classifiers = [
+  "Intended Audience :: Developers",
+  "Intended Audience :: System Administrators",
+  "License :: OSI Approved :: BSD License",
+  "Programming Language :: Python",
+  "Programming Language :: Python :: 3",
+]
+dependencies = [
+    "pydantic>=2.0",
+    "pyyaml>=6.0",
+    "httpx>=0.24",
+    "starlette>=0.37",
+    "uvicorn[standard]>=0.20",
+    "typer>=0.9",
+    # The Gate decides every call by an agent-shield policy (agent_shield.policy:
+    # load_policies, decide, Action with tool and input).
+    "datalayer-agent-shield>=0.2.32,<0.3",
+    # `agent server …` in the `agent` CLI, `datalayer agent-server …`: the commands are
+    # built on the reactor's Typer and offered to those CLIs as a plugin.
+    "datalayer_reactor>=1.5.1",
+]
+
+[project.scripts]
+agent-server = "agent_server.cli:main"
+
+# The `agent` CLI reads this group: installing agent-server beside it is what
+# makes `agent server …` (and so `datalayer agent server …`) exist.
+[project.entry-points."agent.cli"]
+agent-server = "agent_server.reactor_extension:agent_plugin"
+
+# The Datalayer CLI and the reactor's own CLI read these: `datalayer
+# agent-server …` and `reactor agent-server …` wherever both are installed.
+[project.entry-points."datalayer.cli"]
+agent-server = "agent_server.reactor_extension:plugin"
+
+[project.entry-points."datalayer.reactor.cli"]
+agent-server = "agent_server.reactor_extension:plugin"
+
+[project.optional-dependencies]
+test = [
+  "pytest>=7.0",
+  "pytest-asyncio>=0.21",
+  "httpx>=0.24",
+]
+lint = ["mdformat>0.7", "mdformat-gfm>=0.3.5", "ruff"]
+typing = ["mypy>=0.990"]
+
+[project.license]
+file = "LICENSE"
+
+[project.urls]
+Home = "https://github.com/datalayer/agent-server"
+
+[tool.hatch.version]
+path = "agent_server/__version__.py"
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+# The console's bundle (agent_server/static, built by `npm run build`, not in
+# git) must be in every sdist and wheel: the hook refuses to build without it,
+# so a release can never ship a proxy whose console is missing.
+[tool.hatch.build.hooks.custom]
+path = "hatch_build.py"
+
+[tool.hatch.build.targets.sdist]
+artifacts = ["agent_server/static/**"]
+exclude = [".github", "docs", "dist", "node_modules"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["agent_server"]
+artifacts = ["agent_server/static/**"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+filterwarnings = [
+  "error",
+  # FastAPI imports OpenTelemetry's old logs module when it is installed.
+  "ignore:The opentelemetry._logs module is deprecated:DeprecationWarning",
+]
+
+[tool.mypy]
+check_untyped_defs = true
+disallow_incomplete_defs = true
+no_implicit_optional = true
+pretty = true
+show_error_context = true
+show_error_codes = true
+strict_equality = true
+warn_unused_configs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+
+[tool.ruff.lint]
+select = [
+  "A",
+  "B",
+  "C",
+  "E",
+  "F",
+  "FBT",
+  "I",
+  "N",
+  "Q",
+  "RUF",
+  "S",
+  "T",
+  "UP",
+  "W",
+  "YTT",
+]
+ignore = [
+  # FBT001 Boolean positional arg in function definition
+  "FBT001",
+  "FBT002",
+  "FBT003",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# S101 Use of `assert` detected
+"tests/*" = ["S101"]
+# B008: an option's default *is* a call (`typer.Option(...)`), which is how Typer
+# declares options. UP045: Typer reads these annotations at run time.
+"agent_server/cli.py" = ["B008", "UP045"]

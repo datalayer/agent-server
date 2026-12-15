@@ -1,0 +1,249 @@
+---
+sidebar_position: 2
+title: Put an Agent Server in front of your site
+slug: /site
+---
+
+# Put an Agent Server in front of your site
+
+The Agent Server is put in front of the website and the API you already have, without rebuilding them. It gives AI agents a way to find your site, read it, and call your API, and it decides every call an agent makes by your policy.
+
+- **Discovery**: it serves `llms.txt`, a `robots.txt` naming the AI crawlers you let in, an API catalog (RFC 9727) and an MCP server card.
+- **Accessibility**: it publishes your OpenAPI description at `/openapi.json`, pointed at your public address.
+- **Usability**: it turns each operation of your API into an MCP tool, at `/mcp`.
+- **The Gate**: every request under your API prefix, and every MCP tool call, is decided by an [agent-shield](https://pypi.org/project/datalayer-agent-shield/) policy before it reaches your site: allow, ask a person for an approval, or deny. Every decision is recorded; refused calls and pending approvals are counted.
+- **Markdown for agents**: an agent that asks for Markdown gets your page converted from its HTML ([Markdown for agents](./markdown.mdx)).
+- **Reporting** (optional): what AI agents read and call can be sent to a reporting address you name ([Reporting](./reporting.mdx)).
+- **Agent enrichment** (optional): the pages people fetch are enriched with your agent, its embed tag added before `</body>` ([Agent enrichment](./enrichment.mdx)).
+
+Your own pages are never gated: only requests under the API prefix are.
+
+## Install
+
+```bash
+pip install datalayer_agent_server
+```
+
+## Two ways to run it
+
+**As a middleware inside your own app** (any ASGI app: FastAPI, Starlette…):
+
+```python
+from fastapi import FastAPI
+
+from agent_server.site import AgentServerMiddleware, load_config
+
+app = FastAPI()
+app.add_middleware(AgentServerMiddleware, config=load_config("agent-server.yaml"))
+```
+
+**As a proxy in front of your site**, whatever it is built with:
+
+```bash
+agent-server site check --config agent-server.yaml   # what it will serve, or why the file is refused
+agent-server proxy --config agent-server.yaml        # listens on 0.0.0.0:8770, forwards to `upstream`
+```
+
+With the `agent` CLI installed, the same commands are `agent server site check …` and `agent server proxy …` ([The commands](./commands.mdx)).
+
+The proxy can also be run with uvicorn: `AGENT_SERVER_CONFIG=agent-server.yaml uvicorn --factory agent_server.site.proxy:app_from_env --no-proxy-headers` (without `--no-proxy-headers`, uvicorn would take the caller's address from `X-Forwarded-For` itself, before the proxy decides whom to believe).
+
+## `agent-server.yaml`
+
+```yaml
+name: Acme Shop
+description: Tea and coffee, delivered in Belgium.
+# Your public address, as agents reach it.
+origin: https://shop.example.com
+# Proxy mode only: the site the Agent Server forwards to.
+upstream: http://127.0.0.1:8000
+# Optional: your OpenAPI 3 description (JSON or YAML), read from this file's folder.
+openapi: openapi.yaml
+# Required: no policy, no start.
+policy: policy.yaml
+channels:
+  web: true   # llms.txt, robots.txt, /.well-known/…, /openapi.json
+  api: true   # requests under api_prefix pass the Gate
+  mcp: true   # the MCP endpoint at mcp_path
+api_prefix: /api
+mcp_path: /mcp
+pages:
+  - title: Catalogue
+    url: /products
+    description: Every tea and coffee we sell, with prices.
+  - title: Delivery
+    url: /delivery
+# Without `crawlers`, robots.txt lets in the AI search and assistant fetchers
+# (see Reporting for the list); training crawlers are named here.
+crawlers:
+  allow: [OAI-SearchBot, ChatGPT-User, Claude-SearchBot, Claude-User, PerplexityBot, Perplexity-User]
+  deny: [GPTBot, CCBot]
+sitemap: https://shop.example.com/sitemap.xml
+# The request headers the proxy forwards. Credentials (authorization, cookie)
+# are not forwarded unless you list them here.
+forward_headers: [accept, accept-language, content-type, user-agent]
+# Optional: every decision appended to this file, one JSON object a line.
+activity_log: activity.jsonl
+# The proxy's limits (these are the defaults).
+proxy:
+  trusted_proxies: []        # CIDRs of proxies in front of this one; none: X-Forwarded-* replaced
+  max_body: 26214400         # 25 MiB: a larger request body is answered 413
+  max_connections: 100       # connections to the upstream open at once
+  timeouts: {connect: 5, read: 60, write: 60, total: 300}   # seconds
+# The Gate's limits on the bodies it reads (these are the defaults).
+gate:
+  max_body: 10485760         # 10 MiB: one gated body; larger is answered 413
+  max_buffered: 67108864     # 64 MiB: all gated bodies held at once; past it, 503
+# Pages as Markdown for the agents that ask (on unless false), up to this
+# many bytes of HTML; a larger page is sent as HTML.
+markdown: true
+markdown_max_html: 2097152
+# Optional: report what AI agents do. The key is read from the environment
+# variable named here, never written in this file.
+report:
+  url: https://reports.example.com/api/ai-agents/v1/server/site-events
+  key_env: DATALAYER_AGENT_SERVER_KEY
+# Optional: agent enrichment, off unless enabled. The pages people fetch get
+# your agent's embed tag before </body> (see Agent enrichment).
+enrichment:
+  enabled: false
+```
+
+Every key is checked: a key the file does not know, a missing policy, a policy file that cannot be read, or a `report` block whose environment variable is not set stops the Agent Server with one sentence naming the file.
+
+`openapi.yaml` (excerpt): an operation may say what kind of action it is with `x-agent-action` (`read`, `write`, `send`, `buy`, `delete` or `execute`). Without it, `GET`, `HEAD` and `OPTIONS` are `read`, `DELETE` is `delete`, and `POST`, `PUT` and `PATCH` are `write`.
+
+```yaml
+openapi: 3.1.0
+info: {title: Acme Shop, version: "1"}
+paths:
+  /api/products:
+    get:
+      operationId: listProducts
+      summary: List the products
+      parameters:
+        - {name: q, in: query, schema: {type: string}}
+  /api/orders/{id}/refund:
+    post:
+      operationId: refundOrder
+      summary: Refund an order
+      x-agent-action: buy
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+```
+
+`policy.yaml`, an agent-shield policy: the first rule that matches decides; a call no rule names is asked about.
+
+```yaml
+scope: organization
+rules:
+  - name: refunds
+    decision: ask
+    classes: [buy]
+    reason: a person approves every refund
+  - name: no-deletes
+    decision: deny
+    classes: [delete]
+    reason: orders are cancelled by our staff
+  - name: reading
+    decision: allow
+    classes: [read]
+  - name: orders
+    decision: allow
+    classes: [write]
+    paths: ["/api/orders"]
+```
+
+A rule's `paths` are globs on the HTTP path, so they match an API call and the MCP tool call made of the same operation alike.
+
+## What is served where
+
+| Path | Served when | What it is |
+| --- | --- | --- |
+| `/llms.txt` | `web` | The site's name and description, its pages, and the agent addresses ([llmstxt.org](https://llmstxt.org)). |
+| `/robots.txt` | `web` | One group for the crawlers allowed, one for those denied, and the sitemap if set. |
+| `/.well-known/api-catalog` | `web` and `api` | RFC 9727 linkset: the API and its description. |
+| `/.well-known/mcp/server-card.json` | `web` and `mcp` | The MCP endpoint, its transport and its tools. |
+| `/openapi.json` | `web`, `api` and `openapi` set | Your OpenAPI description, its server set to `origin`. |
+| `mcp_path` (`/mcp`) | `mcp` | The MCP endpoint: one tool per operation under `api_prefix`. |
+| everything under `api_prefix` (`/api`) | `api` | Your API, behind the Gate. |
+| a page asked for as Markdown, or its address with `.md` added | `markdown` | The page converted from its HTML ([Markdown for agents](./markdown.mdx)). |
+| a page a person fetches | `enrichment.enabled` | Your page, with your agent's embed tag added before `</body>` ([Agent enrichment](./enrichment.mdx)). |
+| everything else | always | Your site, untouched. |
+
+The discovery documents replace any your site serves at the same paths (your own `robots.txt` included) while `web` is on. A channel switched off is not served: its paths reach your site as they would without the Agent Server, and with `api` off, requests under `api_prefix` are not gated. A WebSocket under `api_prefix` is closed while `api` is on.
+
+## What the proxy sends upstream
+
+- **Who is calling.** The proxy sends the caller's address as `X-Forwarded-For` and `Forwarded`, with your public scheme and host as `X-Forwarded-Proto` and `X-Forwarded-Host`. Whatever a caller sends under those names (and `X-Real-IP`) is replaced: a caller cannot make your site believe it comes from elsewhere. When the proxy itself sits behind another proxy or a load balancer, name it in `proxy.trusted_proxies` (`["10.0.0.0/8"]`): a request from there keeps its `X-Forwarded-For` chain, with the load balancer's address added, and its `X-Forwarded-Proto` and `X-Forwarded-Host`.
+- **Redirects.** A redirect your site sends to its own internal address (`Location: http://127.0.0.1:8000/login`) is sent to the caller as one to your public address (`https://shop.example.com/login`). Redirects to other sites, and relative ones, are passed as they are.
+- **Cookies.** A cookie whose `Domain` names your site's internal host is sent without that `Domain`: the browser keeps it for your public host only. Rewriting it to the public host instead would also send it to every subdomain of that host, which your site did not ask for. Other cookies are passed as they are.
+- **Sizes.** A request body larger than `proxy.max_body` is answered `413`, counted as it arrives when its length is not declared. The Gate reads a body under the API prefix whole before deciding it, up to `gate.max_body`; all the bodies it holds at once are bounded by `gate.max_buffered`, past which a request is answered `503` with `Retry-After: 1`.
+- **Time and connections.** The upstream is given `proxy.timeouts.connect` seconds to accept a connection, `read` and `write` seconds between two pieces of a request or an answer, and `total` seconds for the whole exchange; a site that does not answer in time is answered `504`. At most `proxy.max_connections` connections are open to it at once.
+
+## Addresses under the API prefix are written plainly
+
+Some servers read an address leniently: in any case, with `//`, `.` or `..` resolved, with `;…` cut from a segment, with trailing dots dropped, or with encoded slashes and dots decoded. Such a server could serve `/x/../api/orders/1` as `/api/orders/1`, behind the Gate's back. So an address that could reach the API prefix when read that way, but is not written plainly, is answered `400` before it reaches your site, with the plain address to call:
+
+```bash
+curl -s -X DELETE --path-as-is 'https://shop.example.com/x/../api/orders/1'
+# {"error": "bad_request", "reason": "the address is not written plainly; call /api/orders/1"}
+```
+
+`/API/orders`, `//api/orders`, `/api;x=1/orders`, `/api./orders` and `/x/%2e%2e/api/orders` are answered the same way. Addresses beside the API (`/apiary`, `/api-docs`) and your pages are not affected. A WebSocket written that way is closed. An MCP tool call whose path parameter is `.`, `..`, or holds such a segment (`../orders`) is refused as a tool error: it would move the call to another operation.
+
+## How a decision reads
+
+An allowed call reaches your site and its answer comes back as it is.
+
+A call the policy asks about is answered `403`:
+
+```json
+{"error": "approval_required", "approval": {"id": "mwtB7oDDtKAMNs0LQcb4LjpV"},
+ "reason": "POST (/api/orders/1/refund): ask me first — organization rule 'refunds' (a person approves every refund)"}
+```
+
+Once a person has granted the approval, the agent sends the same call again with the header `Agent-Approval: mwtB7oDDtKAMNs0LQcb4LjpV`. It goes through once. The approval holds for that call only: the same method, URL, body (or tool and arguments) and caller. Retried before it is granted, the answer is still `approval_required`; refused, or used already, the call is denied.
+
+A denied call is answered `403`:
+
+```json
+{"error": "denied", "reason": "DELETE (/api/orders/1): leave it to me — organization rule 'no-deletes' (orders are cancelled by our staff)"}
+```
+
+Over MCP, the same three answers are tool results: the site's answer as text (`isError` when its status is 400 or more), or `isError` with a `structuredContent` of `{"error": "approval_required", "approval": {"id": …}, "reason": …}` or `{"error": "denied", "reason": …}`. The retry carries the approval id in the call's `_meta` (`{"agent-approval": "<id>"}`) or in the `Agent-Approval` header.
+
+If the policy cannot be evaluated, the call is denied with the reason `the decision failed`: the Gate never lets a call through because it could not decide it.
+
+Approvals are granted or refused from [the console](./console.mdx), or from Python, on the Gate the middleware holds:
+
+```python
+middleware = AgentServerMiddleware(app, config=load_config("agent-server.yaml"))
+for approval in middleware.gate.approvals.pending():
+    print(approval.id, approval.request, approval.reason)
+middleware.gate.approvals.grant("mwtB7oDDtKAMNs0LQcb4LjpV")
+print(middleware.gate.counts())  # {'allow': 12, 'ask': 1, 'deny': 3, 'pending': 0}
+```
+
+The activity log records, for every decision: the time, the channel, the method, the path (not the query), the tool and the names of its arguments (not their values), the caller, the action class, the verdict, the reason and the rule. It never records header values or request bodies.
+
+## Who is calling
+
+The Agent Server does not read or verify tokens. Pass `identify`, a function from the ASGI scope to the caller's identity (or `None` for an anonymous caller); the identity is given to the policy as an `agent` subject and recorded:
+
+```python
+app.add_middleware(AgentServerMiddleware, config=config, identify=lambda scope: my_verified_caller(scope))
+```
+
+## Not yet
+
+- No Node.js middleware: Python (ASGI) and the proxy only.
+- No A2A address in this layer.
+- Approvals and the activity counts are held in memory and are lost when the process stops; only the activity log can be kept, as a JSONL file (`activity_log`). The console grants and refuses approvals, but it shows only what this process holds.
+- The console has one token for everyone who uses it: no accounts, no record of who granted what.
+- No payments.
+- The MCP endpoint serves tools only, as JSON responses over HTTP `POST`: no sessions, no event streams, no resources or prompts. Tool calls reach your API without the caller's credentials.
+- No token verification: bring your own `identify`.
+- The policy's `limits` are not counted across calls.
+- A request body under `api_prefix` is read whole before it is decided, up to `gate.max_body` (10 MiB); a larger one is answered `413`.
+- An agent's identity is not verified: what its `User-Agent` says is what is reported, and `verified` is always `false`.

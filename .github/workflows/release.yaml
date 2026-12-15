@@ -1,0 +1,223 @@
+# Copyright (c) 2025-2026 Datalayer, Inc.
+#
+# BSD 3-Clause License
+
+# Publishes the release a tag names to PyPI and to npm, with no stored token:
+# both registries trust this workflow file (OIDC trusted publishing, through
+# the `pypi` and `npm` GitHub environments). A version a registry already has
+# is skipped, so a re-run after a partial upload publishes the rest.
+#
+# The wheel carries the console's JavaScript bundle (agent_server/static),
+# built here from src/ before the Python package: the build refuses to go on
+# without it, and the wheel is opened to check it is inside.
+#
+# The npm package, @datalayer/agent-server, carries the TypeScript client alone
+# (lib/client, built here from src/client), with no dependency. See RELEASE.md.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      python: ${{ steps.plan.outputs.python }}
+      npm: ${{ steps.plan.outputs.npm }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Check the tag names the version the package carries
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME#v}"
+          npm_version="$(node -p "require('./package.json').version")"
+          py_version="$(python -c "import re;print(re.search(r'__version__\s*=\s*[\"\']([^\"\']+)', open('agent_server/__version__.py').read())[1])")"
+          echo "tag=$tag python=$py_version package.json=$npm_version"
+          test "$tag" = "$py_version"
+          test "$tag" = "$npm_version"
+
+      - name: Find what is not published yet
+        id: plan
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          status="$(curl -sL -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/datalayer-agent-server/$version/json")"
+          if [ "$status" = "200" ]; then
+            echo "PyPI: datalayer_agent_server $version is already published, skipping"
+            echo "python=" >> "$GITHUB_OUTPUT"
+          else
+            echo "PyPI: datalayer_agent_server $version will be published"
+            echo "python=yes" >> "$GITHUB_OUTPUT"
+          fi
+          if npm view "@datalayer/agent-server@$version" version >/dev/null 2>&1; then
+            echo "npm: @datalayer/agent-server@$version is already published, skipping"
+            echo "npm=" >> "$GITHUB_OUTPUT"
+          else
+            echo "npm: @datalayer/agent-server@$version will be published"
+            echo "npm=yes" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install
+        if: steps.plan.outputs.python != '' || steps.plan.outputs.npm != ''
+        run: npm install --no-audit --no-fund
+
+      - name: Build the console
+        if: steps.plan.outputs.python != ''
+        run: |
+          set -euo pipefail
+          npm run build
+          ls -la agent_server/static
+          test -s agent_server/static/console.agent-server.js
+          test -s agent_server/static/agent-server.css
+
+      - name: Build the Python package
+        if: steps.plan.outputs.python != ''
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip build
+          python -m build --sdist --wheel --outdir dist-py .
+          ls -la dist-py
+
+      - name: Check the wheel and the sdist carry the console
+        if: steps.plan.outputs.python != ''
+        run: |
+          set -euo pipefail
+          wheel="$(ls dist-py/datalayer_agent_server-*.whl)"
+          python -m zipfile -l "$wheel" > "$RUNNER_TEMP/wheel-files.txt"
+          grep -q 'agent_server/static/console.agent-server.js' "$RUNNER_TEMP/wheel-files.txt"
+          grep -q 'agent_server/static/agent-server.css' "$RUNNER_TEMP/wheel-files.txt"
+          sdist="$(ls dist-py/datalayer_agent_server-*.tar.gz)"
+          tar -tzf "$sdist" > "$RUNNER_TEMP/sdist-files.txt"
+          grep -q 'agent_server/static/console.agent-server.js' "$RUNNER_TEMP/sdist-files.txt"
+          grep -q 'agent_server/static/agent-server.css' "$RUNNER_TEMP/sdist-files.txt"
+
+      - name: Check the installed wheel carries the console
+        if: steps.plan.outputs.python != ''
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet dist-py/datalayer_agent_server-*.whl
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/venv/bin/agent-server" --help
+          "$RUNNER_TEMP/venv/bin/python" -c "
+          from agent_server.web.pages import BUNDLE, STATIC, STYLES
+          assert (STATIC / BUNDLE).is_file(), STATIC / BUNDLE
+          assert (STATIC / STYLES).is_file(), STATIC / STYLES
+          print('console assets installed in', STATIC)
+          "
+
+      - uses: actions/upload-artifact@v4
+        if: steps.plan.outputs.python != ''
+        with:
+          name: python
+          path: dist-py/*
+
+      - name: Test and build the TypeScript client
+        if: steps.plan.outputs.npm != ''
+        run: |
+          set -euo pipefail
+          npm run typecheck
+          npm test
+          npm run clean:lib
+          npm run build:lib
+
+      - name: Check the tarball carries the client and nothing else
+        if: steps.plan.outputs.npm != ''
+        run: npm run check:pack
+
+      - name: Pack the npm package
+        if: steps.plan.outputs.npm != ''
+        run: |
+          set -euo pipefail
+          mkdir -p dist-npm
+          npm pack --pack-destination dist-npm
+          ls -la dist-npm
+
+      - uses: actions/upload-artifact@v4
+        if: steps.plan.outputs.npm != ''
+        with:
+          name: npm
+          path: dist-npm/*.tgz
+
+  pypi:
+    needs: build
+    if: needs.build.outputs.python != ''
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: python
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true
+
+  npm:
+    needs: build
+    if: needs.build.outputs.npm != ''
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+      # Trusted publishing needs npm 11.5.1 or later.
+      - run: npm install -g npm@^11.5.1 && npm --version
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm
+          path: dist
+      - name: Publish
+        run: |
+          set -euo pipefail
+          for tarball in dist/*.tgz; do
+            # "./": npm reads a bare "dist/x.tgz" as the GitHub shorthand
+            # github:dist/x.tgz and refuses to fetch it (EALLOWGIT).
+            npm publish "./$tarball" --provenance --access public
+          done
+
+  release:
+    name: GitHub release
+    needs: [build, pypi, npm]
+    if: always() && needs.build.result == 'success' && needs.pypi.result != 'failure' && needs.npm.result != 'failure'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Create the release with generated notes
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 && exit 0
+          gh release create "$GITHUB_REF_NAME" --title "Release $version" --generate-notes \
+            --notes "- [PyPI datalayer_agent_server](https://pypi.org/project/datalayer-agent-server/$version/)
+          - [npm @datalayer/agent-server](https://www.npmjs.com/package/@datalayer/agent-server/v/$version)"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

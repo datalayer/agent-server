@@ -1,0 +1,85 @@
+---
+sidebar_position: 4
+title: Markdown for agents
+slug: /markdown
+---
+
+# Markdown for agents
+
+An AI agent reads a page best as plain text with its structure: headings, links, lists, tables. HTML gives it all that, buried under menus, scripts and styles. The Agent Server answers the agents that ask for Markdown with your page converted from its HTML, in both modes (middleware and proxy). People get your pages exactly as before.
+
+## Who gets Markdown
+
+A request for one of your pages gets Markdown when:
+
+- its `Accept` header ranks `text/markdown` above `text/html` (`Accept: text/markdown`, or `text/markdown, text/html;q=0.9`; ranked equal, the one listed first wins); or
+- it asks for the page's address with `.md` added, the [llms.txt](https://llmstxt.org) convention: `/products.md` for `/products`, `/index.html.md` for `/`, `/docs/index.html.md` for `/docs/`.
+
+A browser never asks for Markdown, so people are not affected.
+
+```bash
+curl -H 'Accept: text/markdown' https://shop.example.com/products
+curl https://shop.example.com/products.md          # the same Markdown
+```
+
+For this page:
+
+```html
+<html><head><title>Catalogue · Acme Shop</title></head><body>
+<header><a href="/">Acme Shop</a><nav><a href="/delivery">Delivery</a></nav></header>
+<main><h1>Catalogue</h1><p>Every tea we sell. <a href="/products/sencha">Sencha</a> is our favourite.</p>
+<table><tr><th>Tea</th><th>Price</th></tr><tr><td>Sencha</td><td>8 €</td></tr></table></main>
+<footer>© Acme Shop</footer><script>track()</script></body></html>
+```
+
+the agent gets `200`, `Content-Type: text/markdown; charset=utf-8`, `Vary: Accept`, and:
+
+```markdown
+# Catalogue
+
+Every tea we sell. [Sencha](https://shop.example.com/products/sencha) is our favourite.
+
+| Tea | Price |
+| --- | --- |
+| Sencha | 8 € |
+```
+
+## What the conversion keeps
+
+- **Kept**: headings, paragraphs and line breaks, links and images (made absolute against your public address, or the page's `<base href>`), bulleted and numbered lists (nested too), tables, quotes, code blocks (with their language when the page names it, `class="language-python"`), inline code, bold, italics and strikethrough.
+- **Dropped**: scripts, styles, forms and their controls, hidden elements (`hidden`, `aria-hidden="true"`), the navigation (`<nav>`, `role="navigation"`), the site's banner (`<header>` outside the article, `role="banner"`), the footer (`<footer>`, `role="contentinfo"`), search boxes, and `javascript:` links.
+- When the page marks its content with `<main>` (or `role="main"`), only that is kept, under the page's title.
+
+The conversion is done by the package itself, with Python's own HTML parser: no other library to install, and the same result wherever it runs.
+
+## What is passed on as it is
+
+- Anything that is not a `200` HTML answer: a redirect, an error, an image, a JSON file. The agent gets your site's answer unchanged (with `Vary: Accept`).
+- A page larger than `markdown_max_html` bytes of HTML (2 MiB by default), or one your site sends compressed.
+- Your own Markdown files: when your site answers at a `.md` address with something other than an HTML page, that answer is sent as it is. When the `.md` address is missing, the page it names is converted; when neither exists, the answer is `404`.
+- The API (everything under `api_prefix`), the MCP endpoint and the discovery documents: never converted.
+
+To ask your site for the page, the Agent Server sends the same request with `Accept: text/html` and without `Accept-Encoding`, so the HTML comes back uncompressed. The Markdown answer keeps your page's `Cache-Control`, `Content-Language` and `Last-Modified`, and drops its cookies.
+
+## `llms.txt` links the Markdown
+
+While Markdown is on, `llms.txt` links each page of your site by its `.md` address:
+
+```markdown
+## Pages
+
+- [Catalogue](https://shop.example.com/products.md): Every tea and coffee we sell, with prices.
+```
+
+Pages on another site, and addresses with a query string, are linked as they are.
+
+## Settings
+
+```yaml
+markdown: true              # the default; false serves every page as HTML only
+markdown_max_html: 2097152  # the largest page converted, in bytes of HTML
+```
+
+It is on by default because it changes nothing for people and only answers requests that ask for Markdown. `agent-server site check` says whether it is on.
+
+When reporting is on, a page sent as Markdown is reported as a `page.read` with `"markdown": true` ([Reporting](./reporting.mdx)).

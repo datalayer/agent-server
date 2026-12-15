@@ -1,0 +1,164 @@
+---
+sidebar_position: 4.5
+title: Agent enrichment
+slug: /enrichment
+---
+
+# Agent enrichment
+
+The Agent Server already stands between your visitors and your website. With agent enrichment switched on, it enriches the pages it serves with your agent: it adds the agent's embed tag (one script and one element) before `</body>` of each page, so the agent shows on your website without a change to its templates.
+
+The tag is the standard embed tag of a Reactor application (`@datalayer/reactor/embed`: a small loader script and a custom element mounted in a shadow root); an agent is one such application. The tag carries no key and no token. Which of the agent's tools the page gets, and which are exposed through WebMCP, is decided by the agent's owner on the platform and read by the element when it loads, not written in the tag.
+
+It is off by default, and it works in both modes: the proxy enriches the pages your upstream answers, the ASGI middleware the HTML your own app answers.
+
+## The configuration
+
+In `agent-server.yaml`:
+
+```yaml
+enrichment:
+  enabled: true
+  # The tag, as the agent's vendor gives it (Datalayer writes this block for you:
+  # Agent Server → Connect → Website → Settings).
+  html: |
+    <script src="https://agents.example.com/embed/agent.js" async></script>
+    <example-agent agent="01JABCDEFGHJKMNPQRSTVWXYZ0" origin="https://agents.example.com"></example-agent>
+  # Said by `site check` and the console: which agent this is.
+  agent: Shop assistant
+  # Which pages: globs over the path, `*` is any run of characters. All pages by default.
+  paths:
+    include: ["/*"]
+    exclude: ["/checkout/*", "/admin/*"]
+  position: body-end        # before the page's last </body>: the only position
+  agents: false             # true: the pages agents fetch are enriched too
+  csp: skip                 # or report: see Content-Security-Policy below
+  max_html: 2097152         # a larger page is passed on untouched
+```
+
+The tag can be given by its parts instead of `html`; the Agent Server then writes it, every attribute escaped:
+
+```yaml
+enrichment:
+  enabled: true
+  script: https://agents.example.com/embed/agent.js
+  element: example-agent
+  agent: 01JABCDEFGHJKMNPQRSTVWXYZ0          # written as the element's `agent` attribute
+  attributes:
+    origin: https://agents.example.com
+    mode: bubble
+```
+
+The tag is your own configuration, and it is still checked when the file is read; a file that fails is refused in one sentence, and the Agent Server does not start:
+
+- give `html`, or `script` and `element`, not both; `enabled: true` with neither is refused;
+- a script is loaded over `https` (plain `http` on `localhost` only), or from a path of your own site starting with `/`; it carries no credentials; `javascript:` and `data:` addresses are refused, in any attribute;
+- no `on…` attribute (`onclick`, `onload`): code goes in the script;
+- `element` is a custom element's name (lower-case, with a hyphen);
+- the tag holds no `<html>`, `<head>`, `<body>`, `<base>`, `<meta>` or `<title>`, no comment, and is at most 16,384 characters.
+
+The Agent Server knows nothing of the script it adds: what the element does, and which attributes it takes, are its vendor's. Nothing of a request (its path, its query, its headers) is ever written into the tag: every visitor gets the same bytes.
+
+`agent-server site check` says what is configured:
+
+```text
+  enrichment: on, agent Shop assistant added before </body> of the pages /* except /checkout/*, /admin/*; people's browsers only; pages whose Content-Security-Policy stops the tag: skip
+```
+
+and [the console](./console.mdx) shows the same under **Markdown and reporting** (`enrichment` in `/api/state`).
+
+## What is enriched, and what is not
+
+A page is enriched when all of this holds; otherwise it is passed on exactly as your site answered it, byte for byte, with its own headers:
+
+| | Enriched | Left as it is |
+| --- | --- | --- |
+| The request | `GET` | `HEAD`, `POST` and every other method; a request with a `Range` |
+| The path | named by `paths` | the Agent Server's own addresses (`/llms.txt`, `/robots.txt`, `/.well-known/…`, `/openapi.json`, the MCP endpoint, everything under `api_prefix`) |
+| Who asks | a person's browser | an AI agent: a `User-Agent` naming a known agent family (GPTBot, ClaudeBot, ChatGPT-User…), or a request for Markdown. `agents: true` enriches their pages too. The Markdown an agent asks for never holds the tag |
+| The answer | `200` and `text/html` | redirects, `304`, `206`, error pages, any other content type (`application/xhtml+xml` included) |
+| Its encoding | not compressed | `gzip`, `br`, `zstd` or any other `Content-Encoding`: never decoded, never touched |
+| Its caching | | `Cache-Control: no-transform` |
+| Its size | up to `max_html` | larger: passed on as it streams |
+| Its text | reads in its charset | does not decode, or names a charset Python does not know |
+| Its content | has a `</body>` | no `</body>` (a fragment); holds the tag already (the same script address, or the same element); enriched already (the marker `<!--agent-server:enrichment-->`) |
+| Its Content-Security-Policy | lets the script load | stops it (with `csp: skip`) |
+
+The tag goes once, before the last `</body>`, preceded by the marker: a page that passes two Agent Servers is enriched once.
+
+The things worth knowing (a compressed answer, a page too large, a charset that does not read, a policy that stops the tag) are each said once in the log (`agent_server.enrichment`), not at every request.
+
+### Compression
+
+The page must be read to be enriched, so a request that may be enriched is sent to your site with `Accept-Encoding: identity`: a site that honours it answers plainly. One that compresses anyway is passed on untouched, and the log says so once. The Agent Server does not compress its answers: put compression in the server or CDN in front of it, as you would for any app.
+
+### Charset
+
+The page is decoded with the charset of its `Content-Type`, else its byte-order mark, else its `<meta charset>`, else UTF-8, and written back in the same charset. If it does not decode, or does not encode back to the same bytes, it is passed on untouched. A character of the tag the charset lacks is written as a character reference.
+
+### The headers of an enriched page
+
+- `Content-Length` is the enriched page's.
+- `ETag`, `Content-MD5`, `Digest`, `Content-Digest`, `Repr-Digest` and `Accept-Ranges` are removed: they described your site's bytes, not the enriched ones. `Last-Modified` is kept.
+- `Vary: Accept, User-Agent` is added (to the enriched page, and to the page an agent gets on the same address) while agents are not enriched, since the two are answered different pages. With `agents: true` there is one page for everyone and no `Vary` is added.
+- Every other header, `Content-Security-Policy` included, is your site's, unchanged.
+
+## Content-Security-Policy
+
+The tag is a script from another host: a page with a Content-Security-Policy runs it only if the policy allows that host. The Agent Server **never rewrites your policy**. It reads it (the `Content-Security-Policy` headers, and `<meta http-equiv="Content-Security-Policy">` in the page) and checks each policy: the script's address against `script-src-elem`, else `script-src`, else `default-src`; `sandbox` without `allow-scripts`; and, for a tag with code written in it, `'unsafe-inline'`.
+
+When a policy stops the tag:
+
+- `csp: skip` (the default): the page is not enriched;
+- `csp: report`: the tag is added anyway (the browser will refuse the script and report it where your policy says).
+
+Either way one line of the log names what to add, once for each directive:
+
+```text
+enrichment: /products is not enriched: its Content-Security-Policy stops the tag (script-src); add https://agents.example.com to script-src in the site's policy
+```
+
+Add the host to your policy where your site sets it, and the pages are enriched from the next request.
+
+**Nonces.** A policy that lets scripts through by nonce or hash alone (`script-src 'nonce-…'`, with or without `'strict-dynamic'`) is one the tag does not pass, and the Agent Server does not copy the page's nonce into the tag: a nonce is your site's statement that it wrote a script itself. Name the script's host in the policy instead (without `'strict-dynamic'`, which makes browsers ignore hosts), or add the tag in your own templates with your nonce. `Content-Security-Policy-Report-Only` stops nothing and is ignored.
+
+The check covers the script's loading only. What the script then does (the addresses it calls, the frames and styles it adds) falls under your policy's other directives (`connect-src`, `frame-src`, `style-src`…): its vendor's documentation lists what it needs.
+
+## Caches and CDNs
+
+- **A CDN in front of the Agent Server** caches what the Agent Server answers. While agents are not enriched, an address has two pages, and the answers say `Vary: Accept, User-Agent`. A CDN that honours `Vary` keeps them apart, at the price of one cached copy for each distinct `User-Agent`; a CDN that ignores `Vary` will serve whichever it cached first. For one cached copy an address, either set `agents: true` (one page for everyone), or make the CDN bypass its cache for HTML.
+- **After you change the tag** (another agent, enrichment switched off), purge the HTML the CDN holds, or wait for it to expire: cached pages keep the tag they were enriched with. Browsers that revalidate with `If-Modified-Since` are answered your site's `304` and keep their copy too.
+- **A cache between the Agent Server and your site** is not affected: your site is asked for the page as before, only uncompressed.
+- **`Cache-Control: no-transform`** on a page tells proxies to leave it alone, and the Agent Server does.
+
+## Check it
+
+```bash
+# A person's browser: the tag is there, once.
+curl -s -A 'Mozilla/5.0' https://shop.example.com/products | grep -c 'agent-server:enrichment'
+# 1
+
+# An agent: the page as your site wrote it.
+curl -s -A 'ClaudeBot/1.0' https://shop.example.com/products | grep -c 'agent-server:enrichment'
+# 0
+
+# Markdown for agents: never the tag.
+curl -s -H 'Accept: text/markdown' https://shop.example.com/products | grep -c 'agent.js'
+# 0
+
+# The headers: the enriched length, no ETag, Vary.
+curl -s -o /dev/null -D - -A 'Mozilla/5.0' https://shop.example.com/products
+```
+
+If the first command prints `0`, read the Agent Server's log: it says once why (compressed, too large, the charset, the Content-Security-Policy). Then check the page has a `</body>`, the path is named by `paths`, and the request was a `GET` answered `200` as `text/html`.
+
+## Turn it off
+
+Set `enabled: false` (or remove the block) and restart the Agent Server: pages come back exactly as your site answers them. Then purge any CDN in front.
+
+## Limits
+
+- One tag, one position (before `</body>`), the same on every enriched page.
+- A page is held in memory, up to `max_html`, while it is enriched: it is not streamed to the visitor until its last byte arrived from your site. Pages that are not enriched stream as before.
+- Compressed answers are not decoded.
+- Who may talk to the agent, and on which websites, is decided by the service the script talks to, not by the Agent Server.

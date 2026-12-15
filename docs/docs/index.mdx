@@ -1,0 +1,29 @@
+---
+sidebar_position: 1
+title: Agent Server
+slug: /
+---
+
+import DocCardList from '@theme/DocCardList';
+
+# 🤖 🛎️ Agent Server
+
+The Agent Server is put in front of the website and the API you already have, without rebuilding them. It serves the documents AI agents find a site by (`llms.txt`, `robots.txt`, an API catalog, an MCP server card), publishes your OpenAPI description, makes each API operation an MCP tool, and decides every API and tool call by your agent-shield policy: allow, ask a person for an approval, or deny.
+
+It runs as a middleware inside your own Python (ASGI) app, or as a proxy in front of a site built with anything. Agents that ask for Markdown get your pages converted from their HTML, and what AI agents read and call can be reported to an address you name.
+
+```bash
+pip install datalayer_agent_server
+agent-server site check --config agent-server.yaml
+agent-server proxy --config agent-server.yaml --console-port 8771
+```
+
+The same commands are `agent server …` with the `agent` CLI installed, and `datalayer agent-server …` with the Datalayer CLI.
+
+- [Put an Agent Server in front of your site](./site.mdx): the configuration, the policy, what is served where and how a decision reads.
+- [The commands](./commands.mdx): `agent-server …`, `agent server …` and `datalayer agent-server …`, and what `site check` says.
+- [Markdown for agents](./markdown.mdx): your pages as Markdown for the agents that ask, and `.md` addresses.
+- [Reporting](./reporting.mdx): which requests count as an AI agent's, what is sent, and what never is.
+- [The console](./console.mdx): a page for the operator, with what the server serves, what the policy decides for each action, the activity, the approvals waiting, and reporting's status. It is served on a port of its own, never on the public site.
+
+<DocCardList />

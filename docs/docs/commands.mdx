@@ -1,0 +1,106 @@
+---
+sidebar_position: 3
+title: The commands
+slug: /commands
+---
+
+# The commands
+
+The package installs one set of commands, reachable under three names:
+
+| Installed beside | The commands are | Example |
+| --- | --- | --- |
+| nothing else | `agent-server …` | `agent-server proxy --config agent-server.yaml` |
+| the `agent` CLI | `agent server …` (and still `agent-server …`) | `agent server proxy --config agent-server.yaml` |
+| the Datalayer CLI | `datalayer agent-server …` | `datalayer agent-server site check --config agent-server.yaml` |
+
+There is nothing to configure: when the package is installed in the same Python environment as the `agent` CLI or the Datalayer CLI, it announces its commands to them, and they list it.
+
+```bash
+pip install datalayer_agent_server
+agent --help
+```
+
+```text
+│ ready        Measure and improve a website's readiness for AI agents.        │
+│ server       Put an agent server in front of your website and API.           │
+```
+
+(`ready` is there when [Agent Ready](https://agent-ready.datalayer.tech) is installed too.)
+
+```bash
+agent server --help
+```
+
+```text
+ Usage: agent server [OPTIONS] COMMAND [ARGS]...
+
+ Agent Server: put agent addresses (llms.txt, an MCP endpoint, the OpenAPI
+ description, Markdown pages) and a policy Gate in front of your website and
+ API. The same commands run as `agent-server …` and `agent server …`.
+
+╭─ Commands ───────────────────────────────────────────────────────────────────╮
+│ proxy  Run the Agent Server as a proxy in front of the configuration's       │
+│        upstream site.                                                        │
+│ site   Read an agent-server.yaml and say what it serves.                     │
+╰──────────────────────────────────────────────────────────────────────────────╯
+```
+
+## `site check`: what a configuration serves
+
+`agent-server site check --config agent-server.yaml` (or `agent server site check …`) reads the file and says what it serves, or why it is refused. It starts nothing. With the configuration of [Put an Agent Server in front of your site](./site.mdx) trimmed to its essentials, and the site key in the environment:
+
+```bash
+export DATALAYER_AGENT_SERVER_KEY=dlsk_…   # the site key, given to you by the reporting service
+agent server site check --config agent-server.yaml
+```
+
+```text
+Acme Shop at https://shop.example.com
+  upstream: http://127.0.0.1:8000
+  policy: /srv/shop/policy.yaml (organization)
+  channels: web, api, mcp
+  documents:
+    https://shop.example.com/llms.txt
+    https://shop.example.com/robots.txt
+    https://shop.example.com/.well-known/api-catalog
+    https://shop.example.com/.well-known/mcp/server-card.json
+    https://shop.example.com/openapi.json
+  gated: every request under https://shop.example.com/api
+  markdown: pages served as Markdown to agents that ask (up to 2097152 bytes of HTML)
+  enrichment: off
+  proxy: bodies up to 26214400 bytes, 100 connections, 300 s a request; trusted proxies: none (X-Forwarded-* from callers replaced)
+  console: only with proxy --console-port, on 127.0.0.1 unless --console-host names another address, which needs --console-token
+  reporting: to reports.example.com, site key present in DATALAYER_AGENT_SERVER_KEY
+  mcp: https://shop.example.com/mcp, 2 tool(s)
+    listProducts  GET /api/products  [read]
+    refundOrder  POST /api/orders/{id}/refund  [buy]
+```
+
+Reporting shows the host events go to and the variable the key is read from: never the key, never the full address. Without the variable set, the configuration is refused, and the command says why and exits with `1`:
+
+```text
+agent-server.yaml: report: the environment variable DATALAYER_AGENT_SERVER_KEY holds no site key; set it, or remove the report block
+```
+
+## `proxy`: run it in front of your site
+
+```bash
+agent server proxy --config agent-server.yaml --console-port 8771
+```
+
+```text
+Agent Server for https://shop.example.com in front of http://127.0.0.1:8000, on 0.0.0.0:8770
+Reporting what agents do to reports.example.com
+Console on http://localhost:8771/ (never on the public site)
+```
+
+`--host` and `--port` set where the proxy listens (`0.0.0.0:8770` by default); `--console-port`, `--console-host` and `--console-token` start [the console](./console.mdx) beside it. The console listens on `127.0.0.1` unless `--console-host` names another address; then it needs a token, and the command says so plainly:
+
+```text
+The console listens on 0.0.0.0: other machines can reach it. Every request needs the token, and whoever has it can grant approvals. It speaks plain HTTP: put TLS in front of it.
+```
+
+The address a request comes from is the connection's: the proxy does not believe a caller's `X-Forwarded-For` unless the caller is one of `proxy.trusted_proxies` ([Put an Agent Server in front of your site](./site.mdx#what-the-proxy-sends-upstream)). The reporting line is there only with a `report` block. Stopping the proxy (Ctrl-C) sends the events still waiting, for a few seconds at most.
+
+`agent-server --version` (or `agent server --version`) prints the version.

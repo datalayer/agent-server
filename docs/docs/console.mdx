@@ -1,0 +1,79 @@
+---
+sidebar_position: 6
+title: The console
+slug: /console
+---
+
+# The console
+
+The console is a page for the operator of one Agent Server. It shows:
+
+- **Overview**: the site's name, its public address and the upstream it forwards to, which channels are on, and four figures: calls allowed, calls held for a person, calls refused, approvals waiting;
+- **Approvals**: each call waiting for a person (the method and path or the tool, the caller, the names of its arguments, how long it has waited, the policy's reason) with **Grant** and **Refuse**, then the approvals decided recently;
+- **Actions**: each operation under the API prefix, as an MCP tool, with its method, path and class, and what the policy decides for it now. These answers are read from the policy: they are not calls, they are not recorded, and they make no approval;
+- **Addresses**: each discovery document, the MCP endpoint and the API, each a link with a copy button;
+- **Activity**: the last decisions, newest first, with the time, the channel, the call, the verdict and its reason;
+- **Markdown and reporting**: whether pages are served as Markdown to agents, whether pages are enriched with your agent ([Agent enrichment](./enrichment.mdx)) and on which paths, and whether what agents do is reported: where (the host), the last delivery, the last failure, and the events sent, waiting and dropped.
+
+The page reads the server again every few seconds while its tab is shown. Its colours follow the system's light or dark mode.
+
+Start it beside the proxy, on another port:
+
+```bash
+agent-server proxy --config agent-server.yaml --console-port 8771
+# Console on http://localhost:8771/ (never on the public site)
+```
+
+The console is a separate server in the same process, sharing the proxy's Gate: the approvals you grant there are the ones the proxy honours. It is never served on the public site: nothing under the proxy's address reaches it. Without `--console-port` there is no console.
+
+It listens on `127.0.0.1` by default, and `agent-server site check` says so and then answers only requests addressed to this machine by name (`localhost`, `127.0.0.1`, `[::1]`). To reach it from another machine, bind it elsewhere with `--console-host` and give it a token, with `--console-token` or `AGENT_SERVER_CONSOLE_TOKEN`; without a token the command stops with a sentence saying so. With a token, every request carries it: `Authorization: Bearer <token>` for the JSON routes, or open `http://<host>:8771/?token=<token>` once in a browser, which sets an HttpOnly, SameSite=Strict cookie and loads the page again without the token in the address. Grant and refuse are `POST` only, and a `POST` from another site is refused. The console speaks plain HTTP: put it behind TLS if it leaves the machine. Bound to another address, the command says it plainly at start-up:
+
+```text
+The console listens on 0.0.0.0: other machines can reach it. Every request needs the token, and whoever has it can grant approvals. It speaks plain HTTP: put TLS in front of it.
+```
+
+What a console shows to whoever reaches it: the site's name and public address, the upstream's address, the channels, the actions and what the policy decides for each, the approvals and the activity (calls, callers, the names of arguments, never their values), and reporting's host. It never shows the policy file's path, the configuration file, the environment, the site key or the console token.
+
+Its JSON routes, for scripts:
+
+| Route | What it answers |
+| --- | --- |
+| `GET /api/state` | The site, its channels, documents and addresses, the actions with what the policy decides for each, the counts, `markdown` (whether pages are served as Markdown), `enrichment` and `reporting`. |
+| `GET /api/approvals` | The pending approvals, newest first, then the recently decided ones. |
+| `POST /api/approvals/{id}/grant` | Grants a pending approval (`409` if it was already decided, `404` if unknown). |
+| `POST /api/approvals/{id}/refuse` | Refuses it. |
+| `GET /api/activity?limit=100` | The last decisions, newest first. |
+
+`enrichment` says whether pages are enriched with an agent ([Agent enrichment](./enrichment.mdx)): `{"on": false}`, or `{"on": true, "agent": "Shop assistant", "include": ["/*"], "exclude": ["/checkout/*"], "agents": false, "csp": "skip"}`. It never holds the tag itself.
+
+`reporting` says whether what agents do is reported ([Reporting](./reporting.mdx)), and how it goes; the page shows it, with whether pages are served as Markdown, in its **Markdown and reporting** section. In `/api/state`:
+
+```json
+"reporting": {"on": true, "target": "reports.example.com", "lastDelivery": "2026-12-15T05:15:09.311Z",
+              "lastStatus": 202, "lastError": null, "sent": 128, "dropped": 0, "waiting": 3}
+```
+
+Without a `report` block it is `{"on": false}`. The site key is never in it.
+
+With the middleware, serve the console yourself, on a port of its own, over the same Gate:
+
+```python
+import uvicorn
+
+from agent_server.site import (
+    AgentServerMiddleware,
+    create_console_app,
+    gate_from_config,
+    load_config,
+    reporter_from_config,
+)
+
+config = load_config("agent-server.yaml")
+gate = gate_from_config(config)
+reporter = reporter_from_config(config)  # None without a report block
+app.add_middleware(AgentServerMiddleware, config=config, gate=gate, reporter=reporter)
+console = create_console_app(config, gate, reporter=reporter)  # local only; token="…", local_only=False to open it
+# run `console` with uvicorn on 127.0.0.1:8771, beside your app
+```
+
+The Docker image runs the proxy without a console.
