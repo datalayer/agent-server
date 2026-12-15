@@ -6,6 +6,10 @@
 
 # Changelog
 
+## 0.0.4
+
+- The release of 0.0.3 again: 0.0.3 reached npm alone, PyPI refused it.
+
 ## 0.0.3
 
 - **On npm.** `@datalayer/agent-server` is published to npm with the TypeScript client alone (`lib/client`), and no dependency: `npm install @datalayer/agent-server`. A `v*` tag publishes it beside the Python package, by trusted publishing (the `npm` environment), after a check of the tarball (`npm run check:pack`).
