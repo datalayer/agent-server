@@ -79,7 +79,7 @@ describe('request actions', () => {
     expect(actionsProblem([{ ...CONTACT, name: 'request_status' }])).toMatch(/reads a request back/);
     expect(actionsProblem([{ ...CONTACT, title: ' ' }])).toBe('An action has a title.');
     expect(actionsProblem([{ ...CONTACT, fields: [] }])).toMatch(/has no field/);
-    expect(actionsProblem([{ ...CONTACT, fields: [CONTACT.fields[0], CONTACT.fields[0]] }])).toMatch(/names the field email twice/);
+    expect(actionsProblem([{ ...CONTACT, fields: [CONTACT.fields[0]!, CONTACT.fields[0]!] }])).toMatch(/names the field email twice/);
     expect(actionsProblem(Array.from({ length: 11 }, (_, index) => ({ ...CONTACT, name: `a_${index}` })))).toMatch(/at most 10/);
   });
 
@@ -120,7 +120,7 @@ describe('request actions', () => {
     expect(path(read.asked[0])).toBe('/server/sites/s%2F1/actions');
     const kept = fake({ actions: [CONTACT] });
     expect(await setSiteActions(kept.client, 's1', [CONTACT])).toEqual([CONTACT]);
-    expect([kept.asked[0].method, path(kept.asked[0]), kept.asked[0].body]).toEqual(['PUT', '/server/sites/s1/actions', { actions: [CONTACT] }]);
+    expect([kept.asked[0]!.method, path(kept.asked[0]!), kept.asked[0]!.body]).toEqual(['PUT', '/server/sites/s1/actions', { actions: [CONTACT] }]);
   });
 
   it('throws the service’s sentence and its code when the actions are refused', async () => {
@@ -154,7 +154,7 @@ describe('requests', () => {
 
   it('reads the requests, of one website and one state when named', async () => {
     const all = fake({ requests: [REQUEST], open: 1 });
-    expect((await readRequests(all.client)).requests[0].uid).toBe(REQUEST.uid);
+    expect((await readRequests(all.client)).requests[0]!.uid).toBe(REQUEST.uid);
     expect(path(all.asked[0])).toBe('/server/requests');
     const some = fake({ requests: [], open: 0 });
     await readRequests(some.client, { siteUid: 's1', state: 'answered' });
@@ -164,24 +164,24 @@ describe('requests', () => {
   it('answers, closes, opens again and removes a request', async () => {
     const answered = fake({ request: { ...REQUEST, state: 'answered', answer: 'We wrote to Ada.' } });
     expect((await settleRequest(answered.client, REQUEST.uid, 'answered', 'We wrote to Ada.')).answer).toBe('We wrote to Ada.');
-    expect([answered.asked[0].method, path(answered.asked[0]), answered.asked[0].body]).toEqual([
+    expect([answered.asked[0]!.method, path(answered.asked[0]!), answered.asked[0]!.body]).toEqual([
       'POST',
       `/server/requests/${REQUEST.uid}/settle`,
       { state: 'answered', answer: 'We wrote to Ada.' }
     ]);
     const closed = fake({ request: { ...REQUEST, state: 'closed' } });
     await settleRequest(closed.client, REQUEST.uid, 'closed');
-    expect(closed.asked[0].body).toEqual({ state: 'closed' });
+    expect(closed.asked[0]!.body).toEqual({ state: 'closed' });
     const removed = fake({ removed: REQUEST.uid });
     await removeRequest(removed.client, REQUEST.uid);
-    expect([removed.asked[0].method, path(removed.asked[0])]).toEqual(['DELETE', `/server/requests/${REQUEST.uid}`]);
+    expect([removed.asked[0]!.method, path(removed.asked[0]!)]).toEqual(['DELETE', `/server/requests/${REQUEST.uid}`]);
   });
 
   it('sends a test request through an action', async () => {
     const tried = fake({ request: { ...REQUEST, test: true, agent: 'you (a test)' } }, 201);
     const request = await tryRequestAction(tried.client, 's1', 'contact_sales', { email: 'a@example.com' });
     expect(request.test).toBe(true);
-    expect([tried.asked[0].method, path(tried.asked[0]), tried.asked[0].body]).toEqual([
+    expect([tried.asked[0]!.method, path(tried.asked[0]!), tried.asked[0]!.body]).toEqual([
       'POST',
       '/server/sites/s1/actions/contact_sales/try',
       { fields: { email: 'a@example.com' } }

@@ -94,9 +94,9 @@ describe('which agents may read a website', () => {
   it('groups the known agents by company and purpose', () => {
     const operators = operatorsOf(ACCESS.families);
     expect(operators.map(item => item.operator)).toEqual(['OpenAI', 'Anthropic', 'Google']);
-    expect(operators[0].byPurpose.training?.token).toBe('GPTBot');
-    expect(operators[0].byPurpose.search?.token).toBe('OAI-SearchBot');
-    expect(operators[1].byPurpose.search).toBeUndefined();
+    expect(operators[0]!.byPurpose.training?.token).toBe('GPTBot');
+    expect(operators[0]!.byPurpose.search?.token).toBe('OAI-SearchBot');
+    expect(operators[1]!.byPurpose.search).toBeUndefined();
   });
 
   it('names an agent only while it differs from its purpose', () => {
@@ -143,7 +143,7 @@ describe('which agents may read a website', () => {
     // A service that does not count refusals answers none: never a zero passed off as counted.
     const before = accessFiguresOf({ days: 7, totals: { requests: 12, verified: 0 }, agents: [{ agent: 'GPTBot', requests: 3 }] });
     expect(before.refused).toBeNull();
-    expect(before.agents[0].refused).toBeNull();
+    expect(before.agents[0]!.refused).toBeNull();
   });
 
   it('asks the service at its routes, as the person', async () => {
@@ -166,7 +166,7 @@ describe('which agents may read a website', () => {
       'GET /sites/01SITE/access/applied',
       'GET /sites/01SITE/reads?days=7'
     ]);
-    expect(calls[1].body).toEqual({ purposes: { user: 'allow', search: 'deny', training: 'deny' }, agents: { ClaudeBot: 'allow', SomeNewBot: 'deny' }, enforce: true });
+    expect(calls[1]!.body).toEqual({ purposes: { user: 'allow', search: 'deny', training: 'deny' }, agents: { ClaudeBot: 'allow', SomeNewBot: 'deny' }, enforce: true });
     expect(calls.every(call => call.authorization === 'Bearer person')).toBe(true);
     expect(() => accessAppliedOf({ state: 'perhaps' })).toThrow();
   });
@@ -239,6 +239,6 @@ describe('one page, as people and as agents get it', () => {
       'GET /sites/01SITE/markdown',
       'DELETE /sites/01SITE/markdown?path=%2Fpricing'
     ]);
-    expect(calls[1].body).toEqual({ path: '/pricing', markdown: '# Prices\n\nx\n' });
+    expect(calls[1]!.body).toEqual({ path: '/pricing', markdown: '# Prices\n\nx\n' });
   });
 });

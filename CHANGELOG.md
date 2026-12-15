@@ -6,6 +6,10 @@
 
 # Changelog
 
+## 0.0.7
+
+- The release of 0.0.6, which was tagged but not published: its client tests did not pass the type check.
+
 ## 0.0.6
 
 - **Request actions.** `actions` in `agent-server.yaml` names forms an agent fills for the person it helps (a question for sales, a support request): each is one more tool at the MCP endpoint, checked against its fields, decided by the policy as a `send` on `/actions/<name>`, and delivered to `report.requests_url` with the site key. The agent is told a reference, and `request_status` reads back where the request stands and what its owner answered. Nothing is stored on the site, nothing is mailed. The TypeScript client reads and sets a website's actions and reads, answers, closes and removes the requests (`readSiteActions`, `setSiteActions`, `tryRequestAction`, `readRequests`, `settleRequest`, `removeRequest`), with the checks a form needs (`actionsProblem`, `fieldsProblem`, `actionNameOf`, `actionInputSchema`).
