@@ -6,8 +6,9 @@
 
 # Changelog
 
-## Unreleased
+## 0.0.3
 
+- **On npm.** `@datalayer/agent-server` is published to npm with the TypeScript client alone (`lib/client`), and no dependency: `npm install @datalayer/agent-server`. A `v*` tag publishes it beside the Python package, by trusted publishing (the `npm` environment), after a check of the tarball (`npm run check:pack`).
 - **A TypeScript client** (`@datalayer/agent-server/client`, `src/client`): typed, framework-free functions for the routes of Agent Server on Datalayer, each taking `{ baseUrl, token | getToken, fetch? }`: the traffic of the published agents with what callers came for, and an agent's files; the websites (add, remove, DNS proof, site keys, what agents did, the live check, the generated configuration, agent enrichment); the Shield (tools, permissions, approvals with their resolution, signed receipts, their verification and keys, counts); the activity, the audit ledger and its export, the policy, the alerts, an organization's overview and usage; and tool approvals. `ServerRefused` for an answer that is not a success, with the service's sentence, status and code. The pure readers of the answers come with it (`serverTrafficOf`, `siteOf`, `siteReadsOf`, `siteEnrichmentOf`, `pageLink`, `pathsProblem`, `websiteConnected`…). Built with `npm run build:lib` into `lib/client`, tested with `npm test`. Docs: [TypeScript client](https://agent-server.datalayer.tech/client).
 
 ## 0.0.2
