@@ -12,7 +12,9 @@ that a robots.txt names), the company behind it, and what it fetches for:
 - ``user``: a fetch made while a person talks to an assistant.
 
 robots.txt lets the ``search`` and ``user`` families in by default
-(``DEFAULT_CRAWLERS_ALLOW``); the operator names the others. Reporting
+(``DEFAULT_CRAWLERS_ALLOW``); the operator names the others. robots.txt asks;
+with ``crawlers.enforce`` a request whose ``User-Agent`` names a token under
+``crawlers.deny`` is refused (``named_token``). Reporting
 counts a request as an agent's when its ``User-Agent`` names a family, when it
 asks for Markdown, or when it reaches the MCP endpoint.
 
@@ -27,6 +29,7 @@ those companies fetch with their ordinary crawlers, so no request names them.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -67,14 +70,13 @@ DEFAULT_CRAWLERS_ALLOW: tuple[str, ...] = tuple(
     family.token for family in AGENT_FAMILIES if family.purpose in ("search", "user")
 )
 
-# A token is a whole word of the User-Agent: "ClaudeBot" is not found in "NotClaudeBot2".
-_FAMILY_PATTERNS = tuple(
-    (
-        family.token,
-        re.compile(rf"(?<![A-Za-z0-9_-]){re.escape(family.token)}(?![A-Za-z0-9_])", re.IGNORECASE),
-    )
-    for family in AGENT_FAMILIES
-)
+
+def token_pattern(token: str) -> re.Pattern[str]:
+    """A token as a whole word of a User-Agent: "ClaudeBot" is not found in "NotClaudeBot2"."""
+    return re.compile(rf"(?<![A-Za-z0-9_-]){re.escape(token)}(?![A-Za-z0-9_])", re.IGNORECASE)
+
+
+_FAMILY_PATTERNS = tuple((family.token, token_pattern(family.token)) for family in AGENT_FAMILIES)
 
 
 def agent_family(user_agent: str | None) -> str | None:
@@ -83,6 +85,20 @@ def agent_family(user_agent: str | None) -> str | None:
         return None
     for token, pattern in _FAMILY_PATTERNS:
         if pattern.search(user_agent):
+            return token
+    return None
+
+
+def named_token(user_agent: str | None, tokens: Sequence[str]) -> str | None:
+    """The first of ``tokens`` a ``User-Agent`` names as a whole word, or ``None``.
+
+    What ``crawlers.enforce`` refuses by: the tokens under ``crawlers.deny``,
+    which may name a crawler this package's list does not know.
+    """
+    if not user_agent:
+        return None
+    for token in tokens:
+        if token and token_pattern(token).search(user_agent):
             return token
     return None
 
@@ -127,5 +143,7 @@ __all__ = [
     "DEFAULT_CRAWLERS_ALLOW",
     "AgentFamily",
     "agent_family",
+    "named_token",
+    "token_pattern",
     "wants_markdown",
 ]

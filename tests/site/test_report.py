@@ -592,3 +592,44 @@ async def test_the_console_shows_reporting(reporting_config, receiver, config, t
     ) as client:
         assert (await client.get("/api/state")).json()["reporting"] == {"on": False}
     await reporter.close()
+
+
+# -- an app that knows no lifespan ----------------------------------------------
+
+
+async def test_an_app_without_a_lifespan_is_served_and_reports(reporting_config, receiver) -> None:
+    """Django's ASGI application refuses the lifespan scope and the server goes on without
+    one: wrapped (``AgentServerMiddleware(get_asgi_application(), config=…)``), its pages are
+    served, and the reporter starts with the first event instead of with the startup."""
+
+    async def without_lifespan(scope, receive, send) -> None:
+        if scope["type"] != "http":
+            raise ValueError("this app can only handle ASGI/HTTP connections, not lifespan")
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [(b"content-type", b"text/html; charset=utf-8")],
+            }
+        )
+        await send({"type": "http.response.body", "body": b"<html><body><h1>Hi</h1></body></html>"})
+
+    async def nothing() -> dict[str, Any]:
+        return {"type": "lifespan.startup"}
+
+    async def nowhere(message: dict[str, Any]) -> None:
+        return None
+
+    reporter = reporter_for(reporting_config, receiver, interval=60)
+    application = AgentServerMiddleware(without_lifespan, config=reporting_config, reporter=reporter)
+    with pytest.raises(ValueError):
+        await application({"type": "lifespan", "asgi": {"version": "3.0"}}, nothing, nowhere)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=application), base_url="https://shop.example"
+    ) as client:
+        assert (await client.get("/llms.txt")).text.startswith("# ")
+        page = await client.get("/hello", headers={"user-agent": GPTBOT, "accept": "text/markdown"})
+        assert page.headers["content-type"].startswith("text/markdown")
+        assert "Hi" in page.text
+    await reporter.close()
+    assert "/hello" in [event["path"] for event in receiver.events]

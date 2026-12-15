@@ -10,8 +10,10 @@ gated API or MCP call becomes an event:
 
 ``{"at", "kind", "path", "status", "agent", "verified", "markdown", "tool", "decision", "ms"}``
 
-``kind`` is ``page.read``, ``file.served``, ``api.call`` or ``mcp.call``;
-fields that do not apply are left out. An event never carries a query
+``kind`` is ``page.read``, ``file.served``, ``api.call``, ``mcp.call`` or
+``agent.refused`` (a request refused because its ``User-Agent`` names a
+crawler under ``crawlers.deny``, with ``crawlers.enforce``); fields that do
+not apply are left out. An event never carries a query
 string, a request or response body, a header, an IP address, a cookie, a
 user identifier or a tool's arguments.
 
@@ -72,7 +74,7 @@ MAX_AGE = timedelta(days=2) - timedelta(minutes=10)
 _AGENT = re.compile(r"[A-Za-z0-9._-]{1,64}")
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
-EventKind = Literal["page.read", "file.served", "api.call", "mcp.call"]
+EventKind = Literal["page.read", "file.served", "api.call", "mcp.call", "agent.refused"]
 
 
 def _now() -> str:

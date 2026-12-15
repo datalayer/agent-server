@@ -19,8 +19,31 @@ export type VisitorTraffic = { turns: number; conversations: number; stopped: nu
 
 export type FeedbackKey = 'worked' | 'partly' | 'failed';
 
-/** What callers came for: an operation of an agent's own definition, and its requests of the last 7 days. */
-export type Intent = { operation: string; turns: number };
+/**
+ * What callers came for: an operation of an agent's own definition, its
+ * requests of the recent window, those of them that stopped, the ways it was
+ * called and which of the business's agents it was called on, each the most
+ * first. The ways and the agents are empty when the service does not say them
+ * (`ServerTraffic.detailed`).
+ */
+export type Intent = {
+  operation: string;
+  turns: number;
+  stopped: number;
+  ways: { via: string; turns: number }[];
+  agents: { deploymentUid: string; slug: string; name: string; turns: number }[];
+};
+
+export type FeedbackCounts = Record<FeedbackKey, number>;
+
+/** How signed-in callers said their task went, by agent and by the way they came: those with a report alone. */
+export type FeedbackBy = {
+  agents: (FeedbackCounts & { deploymentUid: string; slug: string; name: string })[];
+  ways: (FeedbackCounts & { via: string })[];
+};
+
+/** The recent window when the service does not say it: seven days. */
+export const RECENT_DAYS = 7;
 
 /** Where a runtime counts the operations it did not name (agent-runtimes' `OTHER_OPERATION`). */
 export const OTHER_OPERATION = '(other)';
@@ -34,6 +57,19 @@ export type Conversation = { at: string; title: string; turns: number; deploymen
 /** What reached the business's published agents, as the service counts it (`GET …/server/traffic`). */
 export type ServerTraffic = {
   days: number;
+  /**
+   * How many days the recent window is: what `last7`, `agents`, `latest`,
+   * the turns of `byVia`, `visitors`, `feedback` and `intents` are counted
+   * over. Seven unless another was asked and the service took it.
+   */
+  recentDays: number;
+  /**
+   * Whether the service says the recent window, and with it who called each
+   * operation and whose each report is (`Intent.ways`, `Intent.agents`,
+   * `feedbackBy`). `false` for a service that does not yet: its window is
+   * seven days whatever was asked.
+   */
+  detailed: boolean;
   since: string;
   until: string;
   /** Turns a day, oldest first. */
@@ -46,7 +82,9 @@ export type ServerTraffic = {
   /** Signed-out visitors, the last 7 days. */
   visitors: VisitorTraffic;
   /** How signed-in callers said their task went, the last 7 days. */
-  feedback: Record<FeedbackKey, number>;
+  feedback: FeedbackCounts;
+  /** The same reports, by agent and by the way the caller came. */
+  feedbackBy: FeedbackBy;
   /**
    * What callers came for, the last 7 days: the operations called over MCP,
    * the API, the web page or by a personal agent, the most called first.
@@ -60,6 +98,13 @@ const text = (value: unknown): string => (typeof value === 'string' ? value : ''
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 
+const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+
+const feedbackOf = (raw: unknown): FeedbackCounts => {
+  const said = record(raw);
+  return { worked: count(said.worked), partly: count(said.partly), failed: count(said.failed) };
+};
+
 const countsOf = (raw: unknown): TrafficCounts => {
   const said = record(raw);
   return { turns: count(said.turns), sessions: count(said.sessions), stopped: count(said.stopped), refused: count(said.refused) };
@@ -70,8 +115,12 @@ export function serverTrafficOf(raw: Record<string, unknown>): ServerTraffic {
   if (!Array.isArray(raw.per_day) || typeof raw.until !== 'string') {
     throw new Error('Agent Server answered the traffic without its days.');
   }
+  const detailed = count(raw.recent_days) > 0;
+  const feedbackBy = record(raw.feedback_by);
   return {
     days: count(raw.days),
+    recentDays: detailed ? count(raw.recent_days) : RECENT_DAYS,
+    detailed,
     since: text(raw.since),
     until: raw.until,
     perDay: (raw.per_day as unknown[]).map(item => ({ day: text(record(item).day), turns: count(record(item).turns) })),
@@ -109,12 +158,34 @@ export function serverTrafficOf(raw: Record<string, unknown>): ServerTraffic {
       const said = record(raw.visitors);
       return { turns: count(said.turns), conversations: count(said.conversations), stopped: count(said.stopped) };
     })(),
-    feedback: (() => {
-      const said = record(raw.feedback);
-      return { worked: count(said.worked), partly: count(said.partly), failed: count(said.failed) };
-    })(),
-    intents: (Array.isArray(raw.intents) ? raw.intents : [])
-      .map(item => ({ operation: text(record(item).operation), turns: count(record(item).turns) }))
+    feedback: feedbackOf(raw.feedback),
+    feedbackBy: {
+      agents: list(feedbackBy.agents).map(item => {
+        const said = record(item);
+        return { deploymentUid: text(said.deployment_uid), slug: text(said.slug), name: text(said.name), ...feedbackOf(said) };
+      }),
+      ways: list(feedbackBy.ways)
+        .map(item => ({ via: text(record(item).via), ...feedbackOf(item) }))
+        .filter(way => way.via !== '')
+    },
+    intents: list(raw.intents)
+      .map(item => {
+        const said = record(item);
+        return {
+          operation: text(said.operation),
+          turns: count(said.turns),
+          stopped: count(said.stopped),
+          ways: list(said.ways)
+            .map(way => ({ via: text(record(way).via), turns: count(record(way).turns) }))
+            .filter(way => way.via !== '' && way.turns > 0),
+          agents: list(said.agents)
+            .map(agent => {
+              const of = record(agent);
+              return { deploymentUid: text(of.deployment_uid), slug: text(of.slug), name: text(of.name), turns: count(of.turns) };
+            })
+            .filter(agent => agent.turns > 0)
+        };
+      })
       .filter(intent => intent.operation !== '')
   };
 }
@@ -124,6 +195,13 @@ export const intentRowsOf = (traffic: Pick<ServerTraffic, 'intents'>): Intent[] 
   traffic.intents
     .filter(intent => intent.turns > 0)
     .sort((a, b) => Number(a.operation === OTHER_OPERATION) - Number(b.operation === OTHER_OPERATION) || b.turns - a.turns);
+
+/** The operations with a request that stopped, the most stopped first: what did not work, by its name. */
+export const stoppedIntentsOf = (traffic: Pick<ServerTraffic, 'intents'>): Intent[] =>
+  traffic.intents.filter(intent => intent.stopped > 0).sort((a, b) => b.stopped - a.stopped || b.turns - a.turns);
+
+/** The reports in all. */
+export const reportsOf = (counts: FeedbackCounts): number => counts.worked + counts.partly + counts.failed;
 
 /** The ways with a request in the last 7 days, the most first, those not recorded last. */
 export const viaRowsOf = (traffic: ServerTraffic): ViaTraffic[] =>
@@ -181,10 +259,15 @@ export const REACH_PATHS = {
   discovery: (deploymentUid: string): string => `/discovery/${encodeURIComponent(deploymentUid)}`
 } as const;
 
-/** What reached the caller's published agents over the last `days` days (7 to 90); one agent's when its deployment is named. */
-export async function readServerTraffic(client: ServerClientOptions, days = 30, deploymentUid = ''): Promise<ServerTraffic> {
+/**
+ * What reached the caller's published agents over the last `days` days (7 to
+ * 90); one agent's when its deployment is named. `recentDays` asks the recent
+ * window (from 1 day to `days`; seven when not asked): the answer says the one
+ * it counted over (`ServerTraffic.recentDays`).
+ */
+export async function readServerTraffic(client: ServerClientOptions, days = 30, deploymentUid = '', recentDays?: number): Promise<ServerTraffic> {
   const answer = await serverRequest<Record<string, unknown>>(client, REACH_PATHS.traffic, {
-    query: { days: Math.trunc(days), deployment_uid: deploymentUid },
+    query: { days: Math.trunc(days), deployment_uid: deploymentUid, recent_days: recentDays === undefined ? undefined : Math.trunc(recentDays) },
     failure: 'The traffic of your agents could not be read'
   });
   return serverTrafficOf(record(answer));

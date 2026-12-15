@@ -15,6 +15,11 @@ It adds, beside the site's own routes:
   on: ``allow`` goes on to the site, ``ask`` and ``deny`` are answered ``403``
   with a JSON body saying which, and why.
 
+With ``crawlers.enforce``, a request whose ``User-Agent`` names a crawler
+under ``crawlers.deny`` is answered ``403`` whatever it asks, ``/robots.txt``
+excepted (which tells it so); without it, ``robots.txt`` asks and nothing is
+refused.
+
 Everything else reaches the site untouched: its pages are never gated. A
 channel switched off is not served: its paths reach the site as they would
 without the middleware (and requests under ``api_prefix`` are then not gated).
@@ -22,8 +27,10 @@ without the middleware (and requests under ``api_prefix`` are then not gated).
 A request for a page that asks for Markdown (``Accept: text/markdown``
 ranked above ``text/html``, or the page's address with ``.md`` added) is
 answered with the page converted from its HTML, when ``markdown`` is on (see
-``_markdown``). People's requests reach the site and come back untouched,
-unless agent enrichment is on (``enrichment``, off by default): the pages
+``_markdown``), or with the Markdown written for that page when the
+configuration names one (``markdown_pages``). People's requests reach the
+site and come back untouched, unless agent enrichment is on
+(``enrichment``, off by default): the pages
 people fetch then come back with the configured agent's tag added before
 ``</body>`` (see ``enrich``); the Markdown an agent asks for never holds it.
 
@@ -63,7 +70,7 @@ from ._asgi import (
     respond,
     respond_json,
 )
-from .agents import agent_family, wants_markdown
+from .agents import agent_family, named_token, wants_markdown
 from .config import AgentServerConfig
 from .discovery import (
     API_CATALOG_PATH,
@@ -277,6 +284,8 @@ class AgentServerMiddleware:
         #: Adds the configuration's tag to the pages people fetch; ``None`` while enrichment is off.
         self.enricher = Enricher(config) if config.enrichment.enabled else None
         self._documents = self._build_documents()
+        #: The crawlers refused by their User-Agent; none unless ``crawlers.enforce``.
+        self._denied = tuple(config.crawlers.deny) if config.crawlers.enforce else ()
         # An API call is classed as its OpenAPI operation says (x-agent-action), else by its method.
         document = config.openapi_document
         self._operations = OperationIndex(operations(document) if document is not None else [])
@@ -329,6 +338,11 @@ class AgentServerMiddleware:
         timer = Timer() if self.reporter is not None else None
         path: str = scope["path"]
         method: str = scope["method"].upper()
+        if self._denied and path != ROBOTS_TXT_PATH:
+            refused = named_token(header(scope, "user-agent"), self._denied)
+            if refused is not None:
+                await self._refuse(scope, send, refused, timer)
+                return
         document = self._documents.get(path)
         if document is not None and method in _GET_OR_HEAD:
             body, content_type, extra = document
@@ -342,6 +356,26 @@ class AgentServerMiddleware:
             await self._api(scope, receive, send, timer)
             return
         await self._page(scope, receive, send, timer)
+
+    async def _refuse(self, scope: Scope, send: Send, token: str, timer: Timer | None) -> None:
+        """``403`` to a crawler the configuration denies: the site is not asked."""
+        await respond(
+            send,
+            403,
+            f"This site does not admit {token}: see /robots.txt.\n".encode(),
+            "text/plain; charset=utf-8",
+            head=scope["method"].upper() == "HEAD",
+        )
+        if self.reporter is not None and timer is not None:
+            self.reporter.record(
+                make_event(
+                    "agent.refused",
+                    scope["path"],
+                    403,
+                    agent_family(header(scope, "user-agent")) or token,
+                    ms=timer.ms(),
+                )
+            )
 
     async def _page(self, scope: Scope, receive: Receive, send: Send, timer: Timer | None) -> None:
         """A page or file of the site: as Markdown when asked, else untouched."""
@@ -494,6 +528,18 @@ class AgentServerMiddleware:
         path = scope["path"]
         head = scope["method"].upper() == "HEAD"
         limit = self.config.markdown_max_html
+        written = self._written(path, asked)
+        if written is not None:
+            # The Markdown its owner wrote for this page: sent as it is, the site not asked.
+            headers = [
+                (b"content-type", b"text/markdown; charset=utf-8"),
+                (b"content-length", str(len(written)).encode()),
+                (b"vary", b"Accept"),
+            ]
+            await send({"type": "http.response.start", "status": 200, "headers": headers})
+            await send({"type": "http.response.body", "body": b"" if head else written})
+            self._report_page(scope, 200, None, timer, markdown=True, agent_asked=True)
+            return
         fresh = replay(b"", receive)
         if not asked or path.lower().endswith(".md"):
             own = _PageAttempt(send, limit=limit, passing=True, head=head, unless_missing=True)
@@ -522,6 +568,22 @@ class AgentServerMiddleware:
         if attempt.held:
             await self._send_markdown(send, attempt, path, head)
         self._report_page(scope, attempt.status, attempt.headers, timer, markdown=attempt.held)
+
+    def _written(self, path: str, asked: bool) -> bytes | None:
+        """The Markdown written for the page asked (``markdown_pages``), or ``None``.
+
+        Asked by ``Accept``, the page is the one at the address; asked by a
+        ``.md`` address, the page that address is the Markdown of.
+        """
+        if not self.config.markdown_pages:
+            return None
+        if asked and not path.lower().endswith(".md"):
+            return self.config.written_markdown(path)
+        for candidate in html_candidates(path):
+            found = self.config.written_markdown(candidate)
+            if found is not None:
+                return found
+        return None
 
     async def _send_markdown(
         self, send: Send, attempt: _PageAttempt, path: str, head: bool

@@ -43,7 +43,8 @@ export type SiteKey = { uid: string; name: string; state: 'active' | 'revoked'; 
 /** A key just made: its record, and the key itself, said this once. */
 export type CreatedKey = { key: SiteKey; secret: string; keyEnv: string };
 
-export type PageRead = { path: string; reads: number; markdown: number; verified: number; agents: { agent: string; reads: number }[] };
+/** A page agents read: `errors` are those of its reads the website answered with an error (a status of 400 or more). */
+export type PageRead = { path: string; reads: number; markdown: number; verified: number; errors: number; agents: { agent: string; reads: number }[] };
 
 /** Calls by what the gate decided; `undecided` never reached it (an MCP `initialize`, an address refused first). */
 export type Decisions = { allow: number; ask: number; deny: number; undecided: number };
@@ -193,6 +194,7 @@ export function siteReadsOf(raw: Record<string, unknown>): SiteReads {
         reads: count(said.reads),
         markdown: count(said.markdown),
         verified: count(said.verified),
+        errors: count(said.errors),
         agents: list(said.agents).map(agent => ({ agent: text(record(agent).agent), reads: count(record(agent).reads) }))
       };
     }),
@@ -202,6 +204,14 @@ export function siteReadsOf(raw: Record<string, unknown>): SiteReads {
     agents: list(raw.agents).map(item => ({ agent: text(record(item).agent), requests: count(record(item).requests) }))
   };
 }
+
+/**
+ * The pages agents asked for that the website answered with an error, the
+ * most asked first: what agents look for and do not get, so its owner knows
+ * what to write or to repair.
+ */
+export const unansweredPagesOf = (reads: Pick<SiteReads, 'pages'>): PageRead[] =>
+  reads.pages.filter(page => page.errors > 0).sort((a, b) => b.errors - a.errors || a.path.localeCompare(b.path));
 
 const LIVE_KINDS: readonly LiveKind[] = ['llms_txt', 'robots_txt', 'api_catalog', 'mcp_server_card', 'openapi'];
 const LIVE_STATES: readonly LiveState[] = ['live', 'missing', 'unreachable'];

@@ -190,6 +190,17 @@ def site_check(
             else "off"
         )
     )
+    if loaded.markdown_pages:
+        typer.echo(
+            f"  markdown written by you: {', '.join(sorted(loaded.markdown_pages))} "
+            "(sent in place of the conversion)"
+        )
+    crawlers = loaded.crawlers
+    denied = ", ".join(crawlers.deny) or "none"
+    typer.echo(
+        f"  crawlers: {len(crawlers.allow)} let in; denied: {denied} "
+        + ("(refused with 403)" if crawlers.enforce else "(asked by robots.txt, not refused)")
+    )
     typer.echo(f"  enrichment: {_enrichment_line(loaded)}")
     proxy = loaded.proxy
     if loaded.upstream is not None:

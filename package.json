@@ -1,6 +1,6 @@
 {
   "name": "@datalayer/agent-server",
-  "version": "0.0.5",
+  "version": "0.0.6",
   "description": "Agent Server for TypeScript: the client of the Agent Server service (sites, traffic, tools, permissions, approvals), with no framework behind it.",
   "type": "module",
   "license": "BSD-3-Clause",

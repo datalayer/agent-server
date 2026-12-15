@@ -17,6 +17,7 @@ setting that silently does nothing.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -32,6 +33,7 @@ from pydantic import (
     model_validator,
 )
 
+from .actions import RequestAction, checked_actions
 from .agents import DEFAULT_CRAWLERS_ALLOW
 
 
@@ -49,6 +51,13 @@ DEFAULT_FORWARD_HEADERS: tuple[str, ...] = (
 )
 
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+#: A crawler's token, as a robots.txt group names it.
+_CRAWLER_TOKEN = re.compile(r"[A-Za-z0-9._-]{1,64}")
+#: The most pages whose Markdown is written by hand, and the largest of them, in bytes.
+MAX_MARKDOWN_PAGES = 200
+MAX_MARKDOWN_PAGE = 512 * 1024
 
 
 class _Strict(BaseModel):
@@ -78,10 +87,27 @@ class Page(_Strict):
 
 
 class Crawlers(_Strict):
-    """The AI user-agent tokens robots.txt names."""
+    """The AI user-agent tokens robots.txt names, and whether those denied are refused."""
 
     allow: list[str] = Field(default_factory=lambda: list(DEFAULT_CRAWLERS_ALLOW))
     deny: list[str] = Field(default_factory=list)
+    enforce: bool = Field(
+        default=False,
+        description=(
+            "Answer 403 to a request whose User-Agent names a token under deny, whatever it "
+            "asks but robots.txt; off, robots.txt asks and the crawler decides."
+        ),
+    )
+
+    @field_validator("allow", "deny")
+    @classmethod
+    def _tokens(cls, value: list[str]) -> list[str]:
+        for token in value:
+            if not _CRAWLER_TOKEN.fullmatch(token):
+                raise ValueError(
+                    f"{token!r} is not a User-Agent token: letters, digits, '.', '_' and '-'"
+                )
+        return value
 
     @model_validator(mode="after")
     def _not_both(self) -> Crawlers:
@@ -115,6 +141,10 @@ class Report(_Strict):
         min_length=1,
         description="The environment variable holding the site key; never the key itself.",
     )
+    requests_url: str | None = Field(
+        default=None,
+        description="The https address the requests agents send (actions) are delivered to.",
+    )
 
     _key: str = PrivateAttr(default="")
 
@@ -122,6 +152,11 @@ class Report(_Strict):
     @classmethod
     def _url(cls, value: str) -> str:
         return _http_url(value, "report.url", https=True)
+
+    @field_validator("requests_url")
+    @classmethod
+    def _requests_url(cls, value: str | None) -> str | None:
+        return None if value is None else _http_url(value, "report.requests_url", https=True)
 
     @model_validator(mode="after")
     def _read_key(self) -> Report:
@@ -340,6 +375,13 @@ class AgentServerConfig(_Strict):
         gt=0,
         description="The largest page, in bytes of HTML, converted; a larger one is sent as HTML.",
     )
+    markdown_pages: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Pages whose Markdown you wrote: the page's path, then the Markdown file sent to an "
+            "agent that asks for that page, in place of the conversion."
+        ),
+    )
     proxy: Proxy = Field(default_factory=Proxy)
     gate: GateLimits = Field(default_factory=GateLimits)
     report: Report | None = Field(
@@ -350,9 +392,17 @@ class AgentServerConfig(_Strict):
         default_factory=Enrichment,
         description="Agent enrichment: an agent's tag added to the pages served; off unless on.",
     )
+    actions: list[RequestAction] = Field(
+        default_factory=list,
+        description=(
+            "Request actions: forms an agent fills for the person it helps, each an MCP tool, "
+            "delivered to report.requests_url."
+        ),
+    )
 
     _policies: list[Any] = PrivateAttr(default_factory=list)
     _openapi_document: dict[str, Any] | None = PrivateAttr(default=None)
+    _written: dict[str, bytes] = PrivateAttr(default_factory=dict)
 
     @field_validator("origin")
     @classmethod
@@ -384,6 +434,51 @@ class AgentServerConfig(_Strict):
     def _forward_headers(cls, value: list[str]) -> list[str]:
         return [header.strip().lower() for header in value if header.strip()]
 
+    @field_validator("actions")
+    @classmethod
+    def _actions(cls, value: list[RequestAction]) -> list[RequestAction]:
+        return checked_actions(value)
+
+    @model_validator(mode="after")
+    def _actions_are_delivered(self) -> AgentServerConfig:
+        if self.actions and (self.report is None or not self.report.requests_url):
+            raise ValueError(
+                "actions: a request is delivered to the address report.requests_url names; "
+                "add it, or remove the actions"
+            )
+        return self
+
+    @field_validator("markdown_pages")
+    @classmethod
+    def _markdown_pages(cls, value: dict[str, str]) -> dict[str, str]:
+        if len(value) > MAX_MARKDOWN_PAGES:
+            raise ValueError(f"at most {MAX_MARKDOWN_PAGES} pages have their Markdown written")
+        for path in value:
+            if not path.startswith("/") or path.startswith("//") or "?" in path or "#" in path:
+                raise ValueError(
+                    f"a page is named by its path, starting with '/', without a query: {path!r}"
+                )
+        return value
+
+    @model_validator(mode="after")
+    def _read_written_markdown(self) -> AgentServerConfig:
+        written: dict[str, bytes] = {}
+        for path, name in self.markdown_pages.items():
+            file = Path(name)
+            if not file.is_file():
+                raise ValueError(f"markdown_pages: no Markdown file at {name} for {path}")
+            if file.stat().st_size > MAX_MARKDOWN_PAGE:
+                raise ValueError(
+                    f"markdown_pages: {name} is larger than {MAX_MARKDOWN_PAGE // 1024} KB"
+                )
+            try:
+                text = file.read_bytes().decode("utf-8")
+            except UnicodeDecodeError:
+                raise ValueError(f"markdown_pages: {name} is not UTF-8 text") from None
+            written[path] = text.encode("utf-8")
+        self._written = written
+        return self
+
     @model_validator(mode="after")
     def _read_policy_and_openapi(self) -> AgentServerConfig:
         # Imported here: openapi.py imports this module's ConfigRefused.
@@ -411,6 +506,16 @@ class AgentServerConfig(_Strict):
     def policies(self) -> list[Any]:
         """The agent-shield policy documents read from ``policy``, strictest scope first."""
         return list(self._policies)
+
+    def written_markdown(self, path: str) -> bytes | None:
+        """The Markdown written for the page at ``path`` (``markdown_pages``), or ``None``.
+
+        ``/docs`` and ``/docs/`` name one page.
+        """
+        found = self._written.get(path)
+        if found is None and path != "/":
+            found = self._written.get(path[:-1] if path.endswith("/") else path + "/")
+        return found
 
     @property
     def openapi_document(self) -> dict[str, Any] | None:
@@ -443,6 +548,10 @@ def load_config(path: str | Path) -> AgentServerConfig:
             data[key] = _resolve(data[key], base)
     if isinstance(data.get("openapi"), str):
         data["openapi"] = _resolve(data["openapi"], base)
+    if isinstance(data.get("markdown_pages"), dict):
+        data["markdown_pages"] = {
+            page: _resolve(file, base) for page, file in data["markdown_pages"].items()
+        }
     try:
         return AgentServerConfig.model_validate(data)
     except ValidationError as exc:
@@ -462,6 +571,8 @@ __all__ = [
     "DEFAULT_FORWARD_HEADERS",
     "DEFAULT_MARKDOWN_MAX_HTML",
     "DEFAULT_REPORT_KEY_ENV",
+    "MAX_MARKDOWN_PAGE",
+    "MAX_MARKDOWN_PAGES",
     "AgentServerConfig",
     "Channels",
     "ConfigRefused",

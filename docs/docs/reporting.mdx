@@ -73,7 +73,7 @@ One event per request:
 | Field | What it is |
 | --- | --- |
 | `at` | When, in UTC (`2026-12-15T05:15:04.228Z`). |
-| `kind` | `page.read` (an HTML page, or a page sent as Markdown), `file.served` (any other file, the discovery documents included), `api.call` (under `api_prefix`) or `mcp.call` (the MCP endpoint). |
+| `kind` | `page.read` (an HTML page, or a page sent as Markdown), `file.served` (any other file, the discovery documents included), `api.call` (under `api_prefix`), `mcp.call` (the MCP endpoint) or `agent.refused` (a request answered `403` because its `User-Agent` names a crawler under `crawlers.deny`, with `crawlers.enforce`; its `agent` is that crawler). |
 | `path` | The path only, without the query string, at most 512 characters. |
 | `status` | The HTTP status of the answer. |
 | `agent` | The family from the list above, or `unknown`: letters, digits, `.`, `_` and `-`, at most 64. |

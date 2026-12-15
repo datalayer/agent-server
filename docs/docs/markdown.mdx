@@ -61,6 +61,18 @@ The conversion is done by the package itself, with Python's own HTML parser: no 
 
 To ask your site for the page, the Agent Server sends the same request with `Accept: text/html` and without `Accept-Encoding`, so the HTML comes back uncompressed. The Markdown answer keeps your page's `Cache-Control`, `Content-Language` and `Last-Modified`, and drops its cookies.
 
+## Markdown you write yourself
+
+The conversion reads the HTML your site answers. A page drawn in the browser by a script has almost no text in its HTML, so its conversion is almost empty; and for some pages you may simply want to say it better. Name the page and a Markdown file of yours:
+
+```yaml
+markdown_pages:
+  /: pages/home.md
+  /pricing: pages/pricing.md
+```
+
+An agent that asks for `/pricing` as Markdown (by `Accept`, or at `/pricing.md`) gets `pages/pricing.md` as it is: your site is not asked, and nothing is converted. `/docs` and `/docs/` name one page. People, and agents that ask for HTML, get your page as before. The files are read when the Agent Server starts (UTF-8, at most 512 KB each, at most 200 pages); a file that is missing is a refusal at start, not a page served empty. `agent-server site check` lists the pages written.
+
 ## `llms.txt` links the Markdown
 
 While Markdown is on, `llms.txt` links each page of your site by its `.md` address:

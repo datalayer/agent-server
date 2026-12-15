@@ -96,6 +96,11 @@ pages:
 crawlers:
   allow: [OAI-SearchBot, ChatGPT-User, Claude-SearchBot, Claude-User, PerplexityBot, Perplexity-User]
   deny: [GPTBot, CCBot]
+  enforce: false             # true: a request naming a denied crawler is answered 403 (robots.txt stays readable)
+# Optional: Markdown you wrote yourself for a page, sent to agents in place of
+# its conversion (files beside this one).
+markdown_pages:
+  /pricing: pricing.md
 sitemap: https://shop.example.com/sitemap.xml
 # The request headers the proxy forwards. Credentials (authorization, cookie)
 # are not forwarded unless you list them here.

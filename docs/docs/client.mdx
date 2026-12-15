@@ -61,11 +61,19 @@ proxy, a timeout or a test double.
 
 | What | Function |
 | --- | --- |
-| What reached your published agents: requests a day, the ways they came, what callers came for, how they said it went | `readServerTraffic(client, days?, deploymentUid?)` |
+| What reached your published agents: requests a day, the ways they came, what callers came for, how they said it went | `readServerTraffic(client, days?, deploymentUid?, recentDays?)` |
 | The files one hosted agent serves, each read now | `readDiscovery(client, deploymentUid)` |
 
 `intentRowsOf`, `viaRowsOf`, `turnsADay` and `totalTurns` read a traffic
 answer for a list or a chart.
+
+`recentDays` asks the days the recent figures are counted over (the last
+seven days when you do not ask, the period at most); the answer says the
+window it took in `recentDays`. Each operation in `intents` carries the ways
+it was called (`ways`), the agents it was called on (`agents`) and its
+requests that stopped (`stopped`); `stoppedIntentsOf` lists those that
+stopped. `feedbackBy` splits the reports of how a task went by agent and by
+the way the caller came, and `reportsOf` adds a split up.
 
 ## Websites
 
@@ -86,6 +94,26 @@ path)` builds a link to a page only on the website's own proven origin.
 `pathsOf` and `pathsProblem` read and check the paths typed for the agent
 enrichment; `websiteConnected(sites)` says whether a proven website sent an
 event in the last 7 days.
+
+## Agent access and written Markdown
+
+```ts
+import { accessHeadline, accessWithPurpose, readSiteAccess, readSitePage, setSiteAccess, writePageMarkdown } from '@datalayer/agent-server/client';
+
+const access = await readSiteAccess(client, site.uid);
+console.log(accessHeadline(access, site.host));
+await setSiteAccess(client, site.uid, accessWithPurpose(access, 'training', 'deny'));
+
+const page = await readSitePage(client, site.uid, '/pricing');
+console.log(page.readability.level, page.people.tokens, page.agents.tokens);
+await writePageMarkdown(client, site.uid, '/pricing', '# Pricing\n\nTwo plans: ...');
+```
+
+`readAccessFigures` counts the requests agents made and those refused,
+`readAccessApplied` reads the website's `robots.txt` and says whether it
+says the rule chosen. Both the rule and the written Markdown are part of
+the website's generated configuration: they apply once its Agent Server
+runs with it.
 
 ## Tools, permissions, approvals, receipts
 

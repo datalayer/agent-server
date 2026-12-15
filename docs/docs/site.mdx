@@ -48,6 +48,63 @@ With the `agent` CLI installed, the same commands are `agent server site check â
 
 The proxy can also be run with uvicorn: `AGENT_SERVER_CONFIG=agent-server.yaml uvicorn --factory agent_server.site.proxy:app_from_env --no-proxy-headers` (without `--no-proxy-headers`, uvicorn would take the caller's address from `X-Forwarded-For` itself, before the proxy decides whom to believe).
 
+### The middleware in other ASGI apps
+
+`AgentServerMiddleware` is pure ASGI, so it also wraps an application directly. In a Django project run under an ASGI server (uvicorn, daphne, hypercorn), in `asgi.py`:
+
+```python
+from django.core.asgi import get_asgi_application
+
+from agent_server.site import AgentServerMiddleware, load_config
+
+application = AgentServerMiddleware(get_asgi_application(), config=load_config("agent-server.yaml"))
+```
+
+Any other ASGI app (Litestar, Quartâ€¦) is wrapped the same way: `app = AgentServerMiddleware(app, config=load_config("agent-server.yaml"))`. An application that knows no ASGI lifespan, as Django's, is served all the same: reporting then starts with the first event.
+
+### The proxy in front of a hosted website
+
+A website hosted for you (WordPress, Webflow, a site builder, a static host) cannot take a middleware. Put the proxy in front of it:
+
+1. At your host, keep your website answering at a second hostname (`origin.example.com`, or the name your host gave it), without a redirect to your public name. That is `upstream`.
+2. Run the proxy on a server of yours, on that machine only, with a web server that holds your certificate in front of it. With [Caddy](https://caddyserver.com), which gets the certificate by itself:
+
+   ```text
+   shop.example.com {
+   	reverse_proxy 127.0.0.1:8770
+   }
+   ```
+
+   ```bash
+   agent-server proxy --config agent-server.yaml --host 127.0.0.1 --port 8770
+   caddy run --config Caddyfile
+   ```
+
+3. In `agent-server.yaml`, name that web server as trusted, so the address of the caller it passes on is kept:
+
+   ```yaml
+   upstream: https://origin.example.com
+   proxy:
+     trusted_proxies: ["127.0.0.1/32"]
+   ```
+
+4. At your DNS provider, point your public name at that server.
+
+Behind nginx you already run, the same proxy and the same `trusted_proxies`, with this in your site's server block:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8770;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host $host;
+}
+```
+
+`upstream` must not be your public name itself: once your domain points at the proxy, it would forward to itself.
+
 ## `agent-server.yaml`
 
 ```yaml
@@ -78,6 +135,9 @@ pages:
 crawlers:
   allow: [OAI-SearchBot, ChatGPT-User, Claude-SearchBot, Claude-User, PerplexityBot, Perplexity-User]
   deny: [GPTBot, CCBot]
+  # robots.txt asks. With enforce, a request whose User-Agent names a crawler
+  # under deny is answered 403 (off by default).
+  enforce: false
 sitemap: https://shop.example.com/sitemap.xml
 # The request headers the proxy forwards. Credentials (authorization, cookie)
 # are not forwarded unless you list them here.
@@ -98,6 +158,10 @@ gate:
 # many bytes of HTML; a larger page is sent as HTML.
 markdown: true
 markdown_max_html: 2097152
+# Optional: the Markdown you wrote yourself for a page, sent in place of the
+# conversion. The page's path, then the file, read from this file's folder.
+markdown_pages:
+  /pricing: pages/pricing.md
 # Optional: report what AI agents do. The key is read from the environment
 # variable named here, never written in this file.
 report:
@@ -155,6 +219,39 @@ rules:
 ```
 
 A rule's `paths` are globs on the HTTP path, so they match an API call and the MCP tool call made of the same operation alike.
+
+## Request actions
+
+A request action is a form an agent fills for the person it helps: a question for sales, a support request, a quote. Each action `actions` names is one more tool at the MCP endpoint, beside those made of your API, and needs no API on your side.
+
+```yaml
+report:
+  url: https://reports.example.com/api/ai-agents/v1/server/site-events
+  key_env: DATALAYER_AGENT_SERVER_KEY
+  # Where a request is delivered, with the same key.
+  requests_url: https://reports.example.com/api/ai-agents/v1/server/site-requests
+actions:
+  - name: contact_sales
+    title: Contact sales
+    description: Ask the sales team to get back to the person.
+    fields:
+      - {name: email, label: Email, required: true}
+      - {name: message, label: What they need, required: true}
+      - {name: company, label: Company}
+```
+
+A call is checked against the fields (a required field left empty, a field the action does not name, a value that is not text or is longer than 4 000 characters: the agent is told which), then decided by your policy as a `send` on the path `/actions/<name>`. No rule, no request: the policy says so.
+
+```yaml
+  - name: requests
+    decision: allow
+    classes: [send]
+    paths: ["/actions/*"]
+```
+
+On `allow`, the request is delivered to `report.requests_url` (`POST`, with the key as a bearer token, and its own `request_id` the receiver takes once), and the agent is told its reference. With that reference, the tool `request_status`, served whenever an action is, reads back where the request stands and what you answered. A rule that says `ask` holds the request for a person's approval, as any other call.
+
+Nothing is stored on your site and nothing is mailed: a request that could not be delivered is said so to the agent, which may call again. Up to 20 actions, each with up to 12 fields; an action may not take the name of one of your API's tools, nor `request_status`. `actions` without `report.requests_url` stops the Agent Server with one sentence.
 
 ## What is served where
 

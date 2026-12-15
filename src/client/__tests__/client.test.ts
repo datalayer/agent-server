@@ -57,11 +57,14 @@ import {
   siteConfigOf,
   siteEnrichmentOf,
   siteLiveOf,
+  reportsOf,
   siteOf,
   siteReadsOf,
   sitesOf,
+  stoppedIntentsOf,
   totalTurns,
   turnsADay,
+  unansweredPagesOf,
   verifyReceipts,
   viaRowsOf,
   websiteConnected
@@ -180,7 +183,8 @@ describe('traffic and agent files', () => {
     const { asked, client } = fake(TRAFFIC);
     await readServerTraffic(client, 30.7);
     await readServerTraffic(client, 7, 'd 1');
-    expect(asked.map(path)).toEqual(['/server/traffic?days=30', '/server/traffic?days=7&deployment_uid=d+1']);
+    await readServerTraffic(client, 90, '', 90.2);
+    expect(asked.map(path)).toEqual(['/server/traffic?days=30', '/server/traffic?days=7&deployment_uid=d+1', '/server/traffic?days=90&recent_days=90']);
     expect(asked[0]?.headers).toEqual({ Authorization: 'Bearer t0' });
   });
 
@@ -194,6 +198,43 @@ describe('traffic and agent files', () => {
     expect(intentRowsOf(traffic).map(intent => intent.operation)).toEqual(['search', '(other)']);
     expect(viaRowsOf(traffic).map(via => via.via)).toEqual(['mcp', 'unknown']);
     expect(traffic.agents[0]).toMatchObject({ deploymentUid: 'd1', stopped: 0, refused: 0 });
+  });
+
+  it('reads the recent window, who called each operation and whose each report is, when the service says them', () => {
+    const before = serverTrafficOf(TRAFFIC);
+    expect([before.recentDays, before.detailed]).toEqual([7, false]);
+    expect(before.feedbackBy).toEqual({ agents: [], ways: [] });
+    expect(before.intents[1]).toEqual({ operation: 'search', turns: 2, stopped: 0, ways: [], agents: [] });
+    const traffic = serverTrafficOf({
+      ...TRAFFIC,
+      recent_days: 30,
+      intents: [
+        {
+          operation: 'search',
+          turns: 6,
+          stopped: 2,
+          ways: [{ via: 'mcp', turns: 4 }, { via: 'api', turns: 2 }, { via: '', turns: 9 }, { via: 'web', turns: 0 }],
+          agents: [{ deployment_uid: 'd1', slug: 'helper', name: 'Helper', turns: 6 }, { deployment_uid: 'd2', turns: 0 }]
+        },
+        { operation: 'quote', turns: 3, stopped: 5 }
+      ],
+      feedback_by: {
+        agents: [{ deployment_uid: 'd1', slug: 'helper', name: 'Helper', worked: 3, partly: 1 }],
+        ways: [{ via: 'mcp', worked: 3, partly: 1, failed: -1 }, { worked: 2 }]
+      }
+    });
+    expect([traffic.recentDays, traffic.detailed]).toEqual([30, true]);
+    expect(traffic.intents[0]).toEqual({
+      operation: 'search',
+      turns: 6,
+      stopped: 2,
+      ways: [{ via: 'mcp', turns: 4 }, { via: 'api', turns: 2 }],
+      agents: [{ deploymentUid: 'd1', slug: 'helper', name: 'Helper', turns: 6 }]
+    });
+    expect(stoppedIntentsOf(traffic).map(intent => [intent.operation, intent.stopped])).toEqual([['quote', 5], ['search', 2]]);
+    expect(traffic.feedbackBy.agents).toEqual([{ deploymentUid: 'd1', slug: 'helper', name: 'Helper', worked: 3, partly: 1, failed: 0 }]);
+    expect(traffic.feedbackBy.ways).toEqual([{ via: 'mcp', worked: 3, partly: 1, failed: 0 }]);
+    expect(reportsOf(traffic.feedbackBy.ways[0]!)).toBe(4);
   });
 
   it('refuses a traffic answer without its days', () => {
@@ -288,6 +329,13 @@ describe('websites', () => {
     expect(read.calls).toEqual({ api: { allow: 1, ask: 0, deny: 0, undecided: 0 }, mcp: { allow: 0, ask: 0, deny: 0, undecided: 0 } });
     expect(read.tools).toEqual([{ tool: 'search', allow: 2, ask: 0, deny: 1, undecided: 0 }]);
     expect(() => siteReadsOf({ site: SITE })).toThrow('Agent Server answered what agents did without its days.');
+  });
+
+  it('says the pages agents asked for that the website answered with an error, the most first', () => {
+    const page = (path: string, reads: number, errors?: number) => ({ path, reads, markdown: 0, verified: 0, errors, agents: [] });
+    const reads = siteReadsOf({ site: SITE, days: 7, per_day: [], pages: [page('/products', 9, 1), page('/returns', 4, 4), page('/about', 3), page('/a', 2, 1)] });
+    expect(reads.pages.map(read => read.errors)).toEqual([1, 4, 0, 1]);
+    expect(unansweredPagesOf(reads).map(read => [read.path, read.errors])).toEqual([['/returns', 4], ['/a', 1], ['/products', 1]]);
   });
 
   it('reads the live check and the generated configuration', async () => {
