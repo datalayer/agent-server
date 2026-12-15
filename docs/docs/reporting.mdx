@@ -64,7 +64,7 @@ The families, one list in the package (`agent_server/site/agents.py`), also used
 | `DuckAssistBot` | DuckDuckGo | search | yes |
 | `cohere-ai` | Cohere | training | no |
 
-The token is matched as a whole word, in any case. `Google-Extended` and `Applebot-Extended` are `robots.txt` names only: those companies fetch with their ordinary crawlers, so no request carries them. A `User-Agent` is what a caller says about itself, not a proof: the Agent Server does not verify an agent's identity, so every event says `"verified": false`.
+The token is matched as a whole word, in any case. `Google-Extended` and `Applebot-Extended` are `robots.txt` names only: those companies fetch with their ordinary crawlers, so no request carries them. A `User-Agent` is what a caller says about itself, not a proof: the Agent Server checks it against what the agent's company publishes (a signature, its addresses, reverse DNS), and each event says what it found. See [Verified agents](./verification.mdx).
 
 ## What is sent
 
@@ -73,11 +73,13 @@ One event per request:
 | Field | What it is |
 | --- | --- |
 | `at` | When, in UTC (`2026-12-15T05:15:04.228Z`). |
-| `kind` | `page.read` (an HTML page, or a page sent as Markdown), `file.served` (any other file, the discovery documents included), `api.call` (under `api_prefix`), `mcp.call` (the MCP endpoint) or `agent.refused` (a request answered `403` because its `User-Agent` names a crawler under `crawlers.deny`, with `crawlers.enforce`; its `agent` is that crawler). |
+| `kind` | `page.read` (an HTML page, or a page sent as Markdown), `file.served` (any other file, the discovery documents included), `api.call` (under `api_prefix`), `mcp.call` (the MCP endpoint) or `agent.refused` (a request answered `403` because its `User-Agent` names a crawler under `crawlers.deny`, with `crawlers.enforce`, or because it is an impersonator, with `verification.refuse_impersonators`; its `agent` is the one it names). |
 | `path` | The path only, without the query string, at most 512 characters. |
 | `status` | The HTTP status of the answer. |
-| `agent` | The family from the list above, or `unknown`: letters, digits, `.`, `_` and `-`, at most 64. |
-| `verified` | Always `false`: see above. |
+| `agent` | The family from the list above, the signer's name for a signed request that names none (`ChatGPT-Agent`), or `unknown`: letters, digits, `.`, `_` and `-`, at most 64. |
+| `verified` | `true` for an agent that proved who it is, `false` for every other request. |
+| `identity` | What verification found: `verified`, `impersonator` or `unchecked`. Left out when verification is off. |
+| `method` | The proof that decided a `verified` or an `impersonator`: `signature`, `address` or `dns`. |
 | `markdown` | `page.read` only: whether the page was sent as Markdown. |
 | `tool` | `mcp.call` only: the tool called. |
 | `decision` | `api.call` and `mcp.call` only: the policy's `allow`, `ask` or `deny`. |
@@ -88,11 +90,12 @@ A field that does not apply is left out, never sent as `null`. For example, an a
 ```json
 [
   {"at": "2026-12-15T05:15:04.227Z", "kind": "page.read", "path": "/products", "status": 200,
-   "agent": "unknown", "verified": false, "ms": 5, "markdown": true},
+   "agent": "unknown", "verified": false, "identity": "unchecked", "ms": 5, "markdown": true},
   {"at": "2026-12-15T05:15:04.228Z", "kind": "page.read", "path": "/products", "status": 200,
-   "agent": "GPTBot", "verified": false, "ms": 0, "markdown": false},
+   "agent": "GPTBot", "verified": true, "identity": "verified", "method": "address", "ms": 0,
+   "markdown": false},
   {"at": "2026-12-15T05:15:04.229Z", "kind": "api.call", "path": "/api/orders/1", "status": 403,
-   "agent": "unknown", "verified": false, "ms": 0, "decision": "deny"}
+   "agent": "unknown", "verified": false, "identity": "unchecked", "ms": 0, "decision": "deny"}
 ]
 ```
 
@@ -100,7 +103,7 @@ GPTBot asked for `/products?utm=x`: the query string is not sent.
 
 ## What is never sent
 
-No query string, no request or response body, no header (the `User-Agent` itself is not sent, only the family it names), no IP address, no cookie, no user identifier, and no tool argument. People's page views are not sent at all.
+No query string, no request or response body, no header (the `User-Agent` itself is not sent, only the family it names), no IP address (verification reads the caller's address and keeps it to itself), no signature, no cookie, no user identifier, and no tool argument. People's page views are not sent at all.
 
 ## How it is sent
 
@@ -112,13 +115,15 @@ Content-Type: application/json
 {"schema": 1, "site": "https://shop.example.com", "batch_id": "01JF…", "events": [ … ]}
 ```
 
-`site` is your `origin`. `batch_id` is a ULID made when the batch is first taken and kept on every retry, so the service counts a batch once even when its answer was lost. The service answers `202` with `{"accepted": n}`.
+`site` is your `origin`. `batch_id` is a ULID made when the batch is first taken and kept on every retry, so the service counts a batch once even when its answer was lost. The service answers `202` with `{"accepted": n}`, and `"identity": true` when it takes the `identity` and `method` of an event.
+
+A receiver written before those two fields refuses a batch that holds them (`422`). The Agent Server then sends the same batch again at once without them (`verified` stays), and leaves them out of the next batches, until an answer says `"identity": true`. Nothing is lost, and there is nothing to set: an older receiver counts what it always counted, a newer one counts verified agents and impersonators.
 
 - Events wait in memory and are sent in the background, every five seconds, or at once when 200 are waiting. A request holds at most 200 events and 256 KB.
 - Sending never slows or breaks your site: a request is answered before its event is sent, and a failure to report is logged, never raised.
 - When the service does not answer, or answers a `5xx`, the events are kept and sent again later, waiting twice as long each time (1 s, 2 s, 4 s… up to 5 minutes). A `429` is sent again after what its `Retry-After` says. Each failure is logged once, with the wait that follows; the key is never logged.
 - A `401` or `403` means the key is revoked or unknown, or the website's domain is not proven: that does not mend by itself. The events are kept (the oldest dropped past the limit below), the key is tried again every 15 minutes, and one line says so in the log until it is accepted again.
-- A `413` or `422` answer drops that batch: sending it again would not change the answer. Events older than 2 days are dropped before a batch is made, since the service refuses a batch that holds one.
+- A `413` answer drops that batch, and so does a `422` once the batch was tried without `identity` and `method`: sending it again would not change the answer. Events older than 2 days are dropped before a batch is made, since the service refuses a batch that holds one.
 - At most 10,000 events wait. When more arrive, the oldest are dropped, and counted.
 - When the server stops, the events still waiting are sent, for five seconds at most; what is left is dropped, counted and logged.
 

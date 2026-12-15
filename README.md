@@ -237,10 +237,11 @@ With a `report` block, the Agent Server sends what AI agents did on your site to
 
 ```json
 {"at": "2026-12-15T05:15:04.228Z", "kind": "page.read", "path": "/products", "status": 200,
- "agent": "GPTBot", "verified": false, "markdown": false, "ms": 4}
+ "agent": "GPTBot", "verified": true, "identity": "verified", "method": "address",
+ "markdown": false, "ms": 4}
 ```
 
-`kind` is `page.read`, `file.served`, `api.call` or `mcp.call`; an API or MCP call carries the policy's `decision`, an MCP call its `tool`. An event never carries a query string, a request or response body, a header, an IP address, a cookie, a user identifier or a tool's arguments. People's page views are never reported. A request is an AI agent's when its `User-Agent` names a known AI agent family (`agent_server/site/agents.py`: GPTBot, ChatGPT-User, ClaudeBot, PerplexityBot…), when it asks for Markdown, or when it calls the MCP endpoint. Events are sent in the background, in batches; a failure to report is logged and never slows or breaks a request. A refused key (`401`, `403`) is tried again every 15 minutes and said once in the log; events older than 2 days are not sent, and a retried batch keeps its `batch_id` so it is counted once. See [Reporting](https://agent-server.datalayer.tech/reporting) for the request and the delivery rules.
+`kind` is `page.read`, `file.served`, `api.call`, `mcp.call` or `agent.refused`; an API or MCP call carries the policy's `decision`, an MCP call its `tool`. `identity` says whether the request comes from the agent it names (`verified`, `impersonator` or `unchecked`) and `method` by which proof (`signature`: Web Bot Auth; `address`: the addresses its company publishes; `dns`: reverse DNS): see [Verified agents](https://agent-server.datalayer.tech/verification). With `verification.refuse_impersonators`, an impersonator is answered `403`. An event never carries a query string, a request or response body, a header, an IP address, a cookie, a user identifier or a tool's arguments. People's page views are never reported. A request is an AI agent's when its `User-Agent` names a known AI agent family (`agent_server/site/agents.py`: GPTBot, ChatGPT-User, ClaudeBot, PerplexityBot…), when it asks for Markdown, or when it calls the MCP endpoint. Events are sent in the background, in batches; a failure to report is logged and never slows or breaks a request. A refused key (`401`, `403`) is tried again every 15 minutes and said once in the log; events older than 2 days are not sent, and a retried batch keeps its `batch_id` so it is counted once. See [Reporting](https://agent-server.datalayer.tech/reporting) for the request and the delivery rules.
 
 ### How a decision reads
 
@@ -345,7 +346,7 @@ The Docker image runs the proxy without a console.
 - No token verification: bring your own `identify`.
 - The policy's `limits` are not counted across calls.
 - A request body under `api_prefix` is read whole before it is decided, up to `gate.max_body` (10 MiB); a larger one is answered `413`.
-- An agent's identity is not verified: a reported event's `agent` is what its `User-Agent` says, and `verified` is always `false`.
+- An agent's identity is checked only for the agents whose company publishes something to check against, and only Ed25519 signatures are verified ([Verified agents](https://agent-server.datalayer.tech/verification)).
 
 ## TypeScript client
 

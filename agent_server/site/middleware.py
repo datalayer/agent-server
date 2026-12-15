@@ -20,6 +20,12 @@ under ``crawlers.deny`` is answered ``403`` whatever it asks, ``/robots.txt``
 excepted (which tells it so); without it, ``robots.txt`` asks and nothing is
 refused.
 
+Whether a request comes from the agent it names is checked (see ``verify``)
+when that is read: with reporting on, where each event says what was found,
+or with ``verification.refuse_impersonators``, where a request proven not to
+be the agent it names is answered ``403`` (``/robots.txt`` excepted). A check
+that cannot be made refuses nobody.
+
 Everything else reaches the site untouched: its pages are never gated. A
 channel switched off is not served: its paths reach the site as they would
 without the middleware (and requests under ``api_prefix`` are then not gated).
@@ -42,9 +48,9 @@ the site will serve, never a spelling of it.
 With a ``report`` block, what agents did is sent to the reporting address
 (see ``report``); without one, no reporting code runs.
 
-Who calls is the business of ``identify(scope)``: it returns the caller's
-identity, or ``None`` for an anonymous caller. The middleware parses no
-token and verifies nothing itself.
+Who calls an API is the business of ``identify(scope)``: it returns the
+caller's identity, or ``None`` for an anonymous caller. The middleware parses
+no token itself.
 """
 
 from __future__ import annotations
@@ -98,6 +104,7 @@ from .openapi import (
     under_prefix,
 )
 from .report import EventKind, Reporter, Timer, make_event, reporter_from_config
+from .verify import IDENTITY_KEY, Identity, Verifier, identity_of, verifier_from_config
 
 APPROVAL_HEADER = "agent-approval"
 _BODILESS = {"GET", "HEAD", "OPTIONS", "DELETE"}
@@ -265,6 +272,7 @@ class AgentServerMiddleware:
         gate: Gate | None = None,
         identify: Callable[[Scope], str | None] | None = None,
         reporter: Reporter | None = None,
+        verifier: Verifier | None = None,
     ) -> None:
         self.app = app
         self.config = config
@@ -272,6 +280,13 @@ class AgentServerMiddleware:
         self.identify = identify or (lambda scope: None)
         #: The reporter of ``config.report``; ``None`` when the configuration has no report block.
         self.reporter = reporter if reporter is not None else reporter_from_config(config)
+        #: Checks who a request comes from; ``None`` when nothing would read what it finds.
+        self.verifier = (
+            verifier
+            if verifier is not None
+            else verifier_from_config(config, reporting=self.reporter is not None)
+        )
+        self._refuses_impersonators = config.verification.refuse_impersonators
         #: The gated bodies held in memory at once, across requests (``gate.max_buffered``).
         self.budget = BufferBudget(config.gate.max_buffered)
         self.mcp = (
@@ -322,8 +337,10 @@ class AgentServerMiddleware:
             )
         return documents
 
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "lifespan" and self.reporter is not None:
+    async def __call__(  # noqa: C901
+        self, scope: Scope, receive: Receive, send: Send
+    ) -> None:
+        if scope["type"] == "lifespan" and (self.reporter is not None or self.verifier is not None):
             await self.app(scope, self._lifespan(receive), send)
             return
         if scope["type"] == "websocket" and self._near_api(scope["path"]):
@@ -342,6 +359,16 @@ class AgentServerMiddleware:
             refused = named_token(header(scope, "user-agent"), self._denied)
             if refused is not None:
                 await self._refuse(scope, send, refused, timer)
+                return
+        if self.verifier is not None:
+            identity = await self.verifier.check(scope)
+            scope = {**scope, IDENTITY_KEY: identity}
+            if (
+                self._refuses_impersonators
+                and identity.outcome == "impersonator"
+                and path != ROBOTS_TXT_PATH
+            ):
+                await self._refuse_impersonator(scope, send, identity, timer)
                 return
         document = self._documents.get(path)
         if document is not None and method in _GET_OR_HEAD:
@@ -374,6 +401,30 @@ class AgentServerMiddleware:
                     403,
                     agent_family(header(scope, "user-agent")) or token,
                     ms=timer.ms(),
+                )
+            )
+
+    async def _refuse_impersonator(
+        self, scope: Scope, send: Send, identity: Identity, timer: Timer | None
+    ) -> None:
+        """``403`` to a request proven not to be the agent it names: the site is not asked."""
+        name = self._agent(scope) or "the agent it names"
+        await respond(
+            send,
+            403,
+            f"This request says it is {name} and is not: it is refused.\n".encode(),
+            "text/plain; charset=utf-8",
+            head=scope["method"].upper() == "HEAD",
+        )
+        if self.reporter is not None and timer is not None:
+            self.reporter.record(
+                make_event(
+                    "agent.refused",
+                    scope["path"],
+                    403,
+                    self._agent(scope),
+                    ms=timer.ms(),
+                    identity=identity,
                 )
             )
 
@@ -603,7 +654,7 @@ class AgentServerMiddleware:
     # -- reporting ----------------------------------------------------------
 
     def _lifespan(self, receive: Receive) -> Receive:
-        reporter = self.reporter
+        reporter, verifier = self.reporter, self.verifier
 
         async def lifespan_receive() -> Message:
             message = await receive()
@@ -612,15 +663,24 @@ class AgentServerMiddleware:
                     await reporter.start()
                 elif message["type"] == "lifespan.shutdown":
                     await reporter.close()
+            if verifier is not None and message["type"] == "lifespan.shutdown":
+                await verifier.close()
             return message
 
         return lifespan_receive
 
     @staticmethod
-    def _from_agent(scope: Scope) -> bool:
-        return agent_family(header(scope, "user-agent")) is not None or wants_markdown(
-            header(scope, "accept")
-        )
+    def _agent(scope: Scope) -> str | None:
+        """The agent a request names in its ``User-Agent``, else the one its signature proved."""
+        named = agent_family(header(scope, "user-agent"))
+        if named is not None:
+            return named
+        identity = identity_of(scope)
+        return identity.agent if identity is not None else None
+
+    @classmethod
+    def _from_agent(cls, scope: Scope) -> bool:
+        return cls._agent(scope) is not None or wants_markdown(header(scope, "accept"))
 
     def _report_agent(
         self,
@@ -642,9 +702,10 @@ class AgentServerMiddleware:
                 kind,
                 scope["path"],
                 status,
-                agent_family(header(scope, "user-agent")),
+                self._agent(scope),
                 ms=timer.ms(),
                 markdown=markdown,
+                identity=identity_of(scope),
             )
         )
 
@@ -680,9 +741,10 @@ class AgentServerMiddleware:
                 "api.call",
                 scope["path"],
                 status,
-                agent_family(header(scope, "user-agent")),
+                self._agent(scope),
                 ms=timer.ms(),
                 decision=outcome.verdict if outcome is not None else None,
+                identity=identity_of(scope),
             )
         )
 

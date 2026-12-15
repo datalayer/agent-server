@@ -8,12 +8,17 @@ Off unless the configuration has a ``report`` block; with none, no code here
 runs. With one, every request an AI agent makes (see ``agents``) and every
 gated API or MCP call becomes an event:
 
-``{"at", "kind", "path", "status", "agent", "verified", "markdown", "tool", "decision", "ms"}``
+``{"at", "kind", "path", "status", "agent", "verified", "identity", "method", "markdown",
+"tool", "decision", "ms"}``
 
 ``kind`` is ``page.read``, ``file.served``, ``api.call``, ``mcp.call`` or
 ``agent.refused`` (a request refused because its ``User-Agent`` names a
-crawler under ``crawlers.deny``, with ``crawlers.enforce``); fields that do
-not apply are left out. An event never carries a query
+crawler under ``crawlers.deny``, with ``crawlers.enforce``, or because it is
+an impersonator, with ``verification.refuse_impersonators``); fields that do
+not apply are left out. With verification on (see ``verify``), ``identity``
+is ``verified``, ``impersonator`` or ``unchecked``, ``method`` the proof that
+decided it (``signature``, ``address`` or ``dns``), and ``verified`` is true
+for a verified agent alone. An event never carries a query
 string, a request or response body, a header, an IP address, a cookie, a
 user identifier or a tool's arguments.
 
@@ -37,6 +42,12 @@ every 15 minutes, said once. A batch keeps its ``batch_id`` on every retry,
 so the receiver counts it once even when an answer was lost. Events older than
 2 days are dropped before a batch is made. Each failure is logged, never reaches a request.
 Stopping the server sends what is waiting, within ``flush_deadline`` seconds.
+
+A receiver older than ``identity`` and ``method`` refuses a batch that holds
+them (``422``). Such a batch is sent again at once without the two fields
+(``verified`` stays): when that is taken, the next batches leave them out
+too, until an answer says ``{"identity": true}``, as a receiver that takes
+them does. Nothing is lost either way, and no setting is needed.
 """
 
 from __future__ import annotations
@@ -58,6 +69,7 @@ import httpx
 from agent_server.__version__ import __version__
 
 from .config import AgentServerConfig, Report
+from .verify import Identity
 
 log = logging.getLogger("agent_server.report")
 
@@ -92,22 +104,28 @@ def make_event(
     tool: str | None = None,
     decision: str | None = None,
     at: str | None = None,
+    identity: Identity | None = None,
 ) -> dict[str, Any]:
     """One event, with only the fields that apply; the path is cut at its query string.
 
     A field that does not apply, or is not known, is absent: never ``null``.
+    ``identity`` is what verification found of the request; ``None`` while it is off.
     """
-    name = (agent or "")[:MAX_AGENT]
+    name = (agent or (identity.agent if identity is not None else None) or "")[:MAX_AGENT]
     event: dict[str, Any] = {
         "at": at or _now(),
         "kind": kind,
         "path": path.split("?", 1)[0][:MAX_PATH],
         "status": int(status),
         "agent": name if _AGENT.fullmatch(name) else "unknown",
-        # This package does not check an agent's proof of identity: it never claims one.
-        "verified": False,
+        # True for an agent that proved who it is, and for no other.
+        "verified": identity is not None and identity.outcome == "verified",
         "ms": max(0, int(ms)),
     }
+    if identity is not None:
+        event["identity"] = identity.outcome
+        if identity.method is not None and identity.outcome != "unchecked":
+            event["method"] = identity.method
     if kind == "page.read" and markdown is not None:
         event["markdown"] = bool(markdown)
     if kind == "mcp.call" and isinstance(tool, str) and tool:
@@ -115,6 +133,15 @@ def make_event(
     if kind in ("api.call", "mcp.call") and decision in ("allow", "ask", "deny"):
         event["decision"] = decision
     return event
+
+
+#: The fields a receiver older than verification does not take.
+IDENTITY_FIELDS = ("identity", "method")
+
+
+def without_identity(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The events as a receiver older than verification takes them."""
+    return [{k: v for k, v in event.items() if k not in IDENTITY_FIELDS} for event in events]
 
 
 def new_batch_id() -> str:
@@ -172,6 +199,8 @@ class Reporter:
         self._backoff = 0.0
         # The batch put back after a failure and its id: sent again as it was, under that id.
         self._retry: tuple[str, list[dict[str, Any]]] | None = None
+        #: The receiver takes no ``identity``: events are sent without, until it says it does.
+        self.plain = False
         self.sent = 0
         self.dropped = 0
         self.last_delivery: str | None = None
@@ -324,17 +353,24 @@ class Reporter:
         batch_id, batch = self._take()
         if not batch:
             return True
-        body = {"schema": SCHEMA, "site": self.site, "batch_id": batch_id, "events": batch}
         try:
-            response = await self._http().post(
-                self.url,
-                json=body,
-                headers={
-                    "authorization": f"Bearer {self._key}",
-                    "user-agent": f"datalayer-agent-server/{__version__}",
-                },
-                timeout=self._timeout,
-            )
+            response = await self._post(batch_id, batch, plain=self.plain)
+            if (
+                response.status_code == 422
+                and not self.plain
+                and any(name in event for event in batch for name in IDENTITY_FIELDS)
+            ):
+                # A receiver older than verification refuses the fields it does not know:
+                # the same batch without them. Taken so, the next ones leave them out too.
+                again = await self._post(batch_id, batch, plain=True)
+                if again.status_code in (200, 202):
+                    self.plain = True
+                    log.warning(
+                        "Reporting: %s does not take what verification found yet; events "
+                        "are sent without it until it does.",
+                        self.host,
+                    )
+                response = again
         except httpx.HTTPError as error:
             self._put_back(batch_id, batch)
             self._fail(None, f"{self.host} did not answer ({error.__class__.__name__})")
@@ -345,6 +381,8 @@ class Reporter:
             self.last_delivery = _now()
             self.last_error = None
             self._backoff = 0.0
+            if self.plain and _takes_identity(response):
+                self.plain = False
             return True
         if response.status_code in (413, 422):
             self.dropped += len(batch)
@@ -361,6 +399,20 @@ class Reporter:
             reason = f"{self.host} answered {response.status_code}"
         self._fail(_retry_after(response.headers.get("retry-after")), reason)
         return False
+
+    async def _post(
+        self, batch_id: str, batch: list[dict[str, Any]], *, plain: bool
+    ) -> httpx.Response:
+        events = without_identity(batch) if plain else batch
+        return await self._http().post(
+            self.url,
+            json={"schema": SCHEMA, "site": self.site, "batch_id": batch_id, "events": events},
+            headers={
+                "authorization": f"Bearer {self._key}",
+                "user-agent": f"datalayer-agent-server/{__version__}",
+            },
+            timeout=self._timeout,
+        )
 
     def _key_refused(self, status: int) -> None:
         """A refused key does not mend by itself: tried again every 15 minutes, said once."""
@@ -393,6 +445,15 @@ class Reporter:
         )
 
 
+def _takes_identity(response: httpx.Response) -> bool:
+    """Whether a receiver's answer says it takes ``identity`` and ``method``."""
+    try:
+        said = response.json()
+    except ValueError:
+        return False
+    return isinstance(said, dict) and said.get("identity") is True
+
+
 def reporter_from_config(config: AgentServerConfig, **options: Any) -> Reporter | None:
     """The reporter of a configuration's ``report`` block, or ``None`` when it has none."""
     if config.report is None:
@@ -418,6 +479,7 @@ class Timer:
 
 
 __all__ = [
+    "IDENTITY_FIELDS",
     "MAX_BYTES",
     "MAX_EVENTS",
     "SCHEMA",
@@ -427,4 +489,5 @@ __all__ = [
     "new_batch_id",
     "reporter_from_config",
     "reporting_status",
+    "without_identity",
 ]

@@ -117,6 +117,32 @@ class Crawlers(_Strict):
         return self
 
 
+class Verification(_Strict):
+    """Whether an agent is who it says: checked against what its company publishes."""
+
+    enabled: bool = Field(
+        default=True,
+        description=(
+            "Check each request that names an agent: its signature (Web Bot Auth), the "
+            "addresses its company publishes, reverse DNS. Runs only when its result is "
+            "read: with reporting on, or with refuse_impersonators."
+        ),
+    )
+    refuse_impersonators: bool = Field(
+        default=False,
+        description=(
+            "Answer 403 to a request that names an agent and is proven not to be it, "
+            "whatever it asks but robots.txt; off, it is served and reported as one."
+        ),
+    )
+    timeout: float = Field(
+        default=2.0,
+        gt=0,
+        le=10,
+        description="The most a request waits on a check, in seconds; past it, it is unchecked.",
+    )
+
+
 def _http_url(value: str, what: str, *, https: bool) -> str:
     parts = urlsplit(value)
     if parts.scheme not in ("http", "https") or not parts.hostname:
@@ -361,6 +387,7 @@ class AgentServerConfig(_Strict):
     mcp_path: str = "/mcp"
     pages: list[Page] = Field(default_factory=list)
     crawlers: Crawlers = Field(default_factory=Crawlers)
+    verification: Verification = Field(default_factory=Verification)
     sitemap: str | None = Field(default=None, description="The sitemap URL robots.txt names.")
     forward_headers: list[str] = Field(default_factory=lambda: list(DEFAULT_FORWARD_HEADERS))
     activity_log: str | None = Field(

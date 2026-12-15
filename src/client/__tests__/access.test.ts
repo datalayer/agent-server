@@ -10,9 +10,12 @@ import {
   accessFiguresOf,
   accessHeadline,
   accessWithAgent,
+  accessWithEnforce,
+  accessWithImpersonators,
   accessWithoutAgent,
   accessWithPurpose,
   agentTokenProblem,
+  impersonatorsSeen,
   operatorsOf,
   pagePathProblem,
   readAccessApplied,
@@ -25,6 +28,7 @@ import {
   setSiteAccess,
   siteAccessOf,
   sitePageOf,
+  uncheckedOf,
   writePageMarkdown,
   type SiteAccess
 } from '../index.js';
@@ -60,9 +64,9 @@ const family = (token: string, operator: string, purpose: string, decision = 'al
 });
 
 const RAW = {
-  access: { purposes: { user: 'allow', search: 'allow', training: 'deny' }, agents: { ClaudeBot: 'allow', SomeNewBot: 'deny' }, enforce: true, set: true },
+  access: { purposes: { user: 'allow', search: 'allow', training: 'deny' }, agents: { ClaudeBot: 'allow', SomeNewBot: 'deny' }, enforce: true, refuse_impersonators: false, set: true },
   families: [
-    family('GPTBot', 'OpenAI', 'training', 'deny'),
+    family('GPTBot', 'OpenAI', 'training', 'deny', { verified_by: ['signature', 'address', 'whois'] }),
     family('OAI-SearchBot', 'OpenAI', 'search'),
     family('ChatGPT-User', 'OpenAI', 'user'),
     family('ClaudeBot', 'Anthropic', 'training', 'allow', { named: true }),
@@ -71,7 +75,7 @@ const RAW = {
     family('SomeNewBot', '', '', 'deny', { named: true, known: false })
   ],
   crawlers: { allow: ['OAI-SearchBot', 'ChatGPT-User', 'ClaudeBot', 'Claude-User'], deny: ['GPTBot', 'Google-Extended', 'SomeNewBot'], enforce: true },
-  verification: 'none'
+  verification: { methods: ['signature', 'address', 'dns'], refuse_impersonators: false, since: '0.0.8' }
 };
 
 const ACCESS: SiteAccess = siteAccessOf(RAW);
@@ -82,12 +86,28 @@ describe('which agents may read a website', () => {
       purposes: { user: 'allow', search: 'allow', training: 'deny' },
       agents: { ClaudeBot: 'allow', SomeNewBot: 'deny' },
       enforce: true,
+      refuseImpersonators: false,
       set: true
     });
-    expect(ACCESS.families[5]).toEqual({ token: 'Google-Extended', operator: 'Google', purpose: 'training', decision: 'deny', named: false, known: true, robotsOnly: true });
+    expect(ACCESS.families[5]).toEqual({
+      token: 'Google-Extended',
+      operator: 'Google',
+      purpose: 'training',
+      decision: 'deny',
+      named: false,
+      known: true,
+      robotsOnly: true,
+      verifiedBy: []
+    });
+    // The proofs the Agent Server can check for an agent: only those this client knows.
+    expect(ACCESS.families[0]!.verifiedBy).toEqual(['signature', 'address']);
     expect(ACCESS.families[6]).toMatchObject({ token: 'SomeNewBot', purpose: '', known: false, named: true });
     expect(ACCESS.crawlers.deny).toEqual(['GPTBot', 'Google-Extended', 'SomeNewBot']);
-    expect(ACCESS.verification).toBe('none');
+    expect(ACCESS.verification).toEqual({ methods: ['signature', 'address', 'dns'], since: '0.0.8' });
+    // A service of before says `none`, and nothing of impersonators: no proof, a setting it does not know.
+    const before = siteAccessOf({ ...RAW, access: { purposes: {}, agents: {}, enforce: false, set: false }, verification: 'none' });
+    expect(before.verification).toEqual({ methods: [], since: '' });
+    expect(before.access.refuseImpersonators).toBeNull();
     expect(() => siteAccessOf({ access: {} })).toThrow('without its agents');
   });
 
@@ -139,11 +159,74 @@ describe('which agents may read a website', () => {
 
   it('reads the figures, and says when refusals are not counted', () => {
     const now = accessFiguresOf({ days: 7, totals: { requests: 12, verified: 0, refused: 3 }, agents: [{ agent: 'GPTBot', requests: 3, refused: 3 }] });
-    expect(now).toEqual({ days: 7, requests: 12, verified: 0, refused: 3, agents: [{ agent: 'GPTBot', requests: 3, refused: 3 }] });
+    expect(now).toEqual({
+      days: 7,
+      requests: 12,
+      refused: 3,
+      verified: null,
+      impersonators: null,
+      checked: null,
+      verifiedBy: { signature: 0, address: 0, dns: 0 },
+      agents: [{ agent: 'GPTBot', requests: 3, refused: 3, verified: null, impersonators: null, checked: null }]
+    });
     // A service that does not count refusals answers none: never a zero passed off as counted.
     const before = accessFiguresOf({ days: 7, totals: { requests: 12, verified: 0 }, agents: [{ agent: 'GPTBot', requests: 3 }] });
     expect(before.refused).toBeNull();
     expect(before.agents[0]!.refused).toBeNull();
+  });
+
+  it('reads who was verified and who was an impersonator, and says when nobody checked', () => {
+    const checked = accessFiguresOf({
+      days: 7,
+      totals: { requests: 10, verified: 5, refused: 1, impersonators: 3, checked: 10 },
+      verified_by: { signature: 1, address: 3, dns: 1 },
+      agents: [
+        { agent: 'GPTBot', requests: 6, refused: 1, verified: 3, impersonators: 2, checked: 6 },
+        { agent: 'ChatGPT-User', requests: 2, refused: 0, verified: 0, impersonators: 1, checked: 2 },
+        { agent: 'Bytespider', requests: 2, refused: 0, verified: 0, impersonators: 0, checked: 2 }
+      ]
+    });
+    expect([checked.verified, checked.impersonators, checked.checked]).toEqual([5, 3, 10]);
+    expect(checked.verifiedBy).toEqual({ signature: 1, address: 3, dns: 1 });
+    expect(checked.agents[0]).toEqual({ agent: 'GPTBot', requests: 6, refused: 1, verified: 3, impersonators: 2, checked: 6 });
+    expect(uncheckedOf(checked)).toBe(2);
+    expect(impersonatorsSeen(checked)).toEqual([
+      { agent: 'GPTBot', impersonators: 2, requests: 6 },
+      { agent: 'ChatGPT-User', impersonators: 1, requests: 2 }
+    ]);
+    // An Agent Server that checks nobody (none of its events said what it found): never a zero
+    // passed off as "no impersonator".
+    const unchecked = accessFiguresOf({
+      days: 7,
+      totals: { requests: 4, verified: 0, refused: 0, impersonators: 0, checked: 0 },
+      agents: [{ agent: 'GPTBot', requests: 4, refused: 0, verified: 0, impersonators: 0, checked: 0 }]
+    });
+    expect([unchecked.verified, unchecked.impersonators, unchecked.checked]).toEqual([null, null, null]);
+    expect(unchecked.agents[0]!.impersonators).toBeNull();
+    expect(uncheckedOf(unchecked)).toBeNull();
+    expect(impersonatorsSeen(unchecked)).toEqual([]);
+  });
+
+  it('refuses impersonators only on a service that knows the setting', async () => {
+    const { client, calls } = clientOf(() => ({ body: RAW }));
+    await setSiteAccess(client, '01SITE', accessWithImpersonators(ACCESS, true));
+    expect(calls[0]!.body).toEqual({
+      purposes: { user: 'allow', search: 'allow', training: 'deny' },
+      agents: { ClaudeBot: 'allow', SomeNewBot: 'deny' },
+      enforce: true,
+      refuse_impersonators: true
+    });
+    // Every other change carries the setting along as it stands.
+    const kept = siteAccessOf({ ...RAW, access: { ...RAW.access, refuse_impersonators: true } });
+    expect(accessWithAgent(kept, 'GPTBot', 'allow').refuseImpersonators).toBe(true);
+    expect(accessWithPurpose(kept, 'search', 'deny').refuseImpersonators).toBe(true);
+    expect(accessWithoutAgent(kept, 'ClaudeBot').refuseImpersonators).toBe(true);
+    expect(accessWithEnforce(kept, false)).toMatchObject({ enforce: false, refuseImpersonators: true });
+    expect(accessWithEnforce(ACCESS, false).agents).toEqual({ ClaudeBot: 'allow', SomeNewBot: 'deny' });
+    // A service of before would refuse a change that names it: it is left out.
+    const before = siteAccessOf({ ...RAW, access: { purposes: {}, agents: {}, enforce: false, set: false } });
+    await setSiteAccess(client, '01SITE', accessWithPurpose(before, 'training', 'deny'));
+    expect(Object.keys(calls[1]!.body as object).sort()).toEqual(['agents', 'enforce', 'purposes']);
   });
 
   it('asks the service at its routes, as the person', async () => {
@@ -166,7 +249,12 @@ describe('which agents may read a website', () => {
       'GET /sites/01SITE/access/applied',
       'GET /sites/01SITE/reads?days=7'
     ]);
-    expect(calls[1]!.body).toEqual({ purposes: { user: 'allow', search: 'deny', training: 'deny' }, agents: { ClaudeBot: 'allow', SomeNewBot: 'deny' }, enforce: true });
+    expect(calls[1]!.body).toEqual({
+      purposes: { user: 'allow', search: 'deny', training: 'deny' },
+      agents: { ClaudeBot: 'allow', SomeNewBot: 'deny' },
+      enforce: true,
+      refuse_impersonators: false
+    });
     expect(calls.every(call => call.authorization === 'Bearer person')).toBe(true);
     expect(() => accessAppliedOf({ state: 'perhaps' })).toThrow();
   });

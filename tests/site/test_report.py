@@ -561,12 +561,16 @@ async def test_nothing_private_is_ever_sent(reporting_config, receiver) -> None:
         "status",
         "agent",
         "verified",
+        "identity",
+        "method",
         "markdown",
         "tool",
         "decision",
         "ms",
     }
     assert all(set(event) <= allowed for event in events)
+    # Verification is on with reporting: each event says what it found, here nothing.
+    assert {event["identity"] for event in events} == {"unchecked"}
 
 
 async def test_the_console_shows_reporting(reporting_config, receiver, config, tmp_path) -> None:
@@ -621,7 +625,9 @@ async def test_an_app_without_a_lifespan_is_served_and_reports(reporting_config,
         return None
 
     reporter = reporter_for(reporting_config, receiver, interval=60)
-    application = AgentServerMiddleware(without_lifespan, config=reporting_config, reporter=reporter)
+    application = AgentServerMiddleware(
+        without_lifespan, config=reporting_config, reporter=reporter
+    )
     with pytest.raises(ValueError):
         await application({"type": "lifespan", "asgi": {"version": "3.0"}}, nothing, nowhere)
     async with httpx.AsyncClient(

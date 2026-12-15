@@ -138,6 +138,11 @@ crawlers:
   # robots.txt asks. With enforce, a request whose User-Agent names a crawler
   # under deny is answered 403 (off by default).
   enforce: false
+# Whether a request comes from the agent it names is checked against what its
+# company publishes (see Verified agents). An impersonator is served and
+# reported as one, unless refuse_impersonators answers it 403.
+verification:
+  refuse_impersonators: false
 sitemap: https://shop.example.com/sitemap.xml
 # The request headers the proxy forwards. Credentials (authorization, cookie)
 # are not forwarded unless you list them here.
@@ -343,4 +348,4 @@ app.add_middleware(AgentServerMiddleware, config=config, identify=lambda scope: 
 - No token verification: bring your own `identify`.
 - The policy's `limits` are not counted across calls.
 - A request body under `api_prefix` is read whole before it is decided, up to `gate.max_body` (10 MiB); a larger one is answered `413`.
-- An agent's identity is not verified: what its `User-Agent` says is what is reported, and `verified` is always `false`.
+- An agent's identity is checked only for the agents whose company publishes something to check against, and only Ed25519 signatures are verified: see [Verified agents](./verification.mdx).

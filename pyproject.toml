@@ -30,6 +30,8 @@ dependencies = [
     # The Gate decides every call by an agent-shield policy (agent_shield.policy:
     # load_policies, decide, Action with tool and input).
     "datalayer-agent-shield>=0.2.32,<0.3",
+    # Web Bot Auth: an agent's Ed25519 signature is verified (agent_server.site.verify).
+    "cryptography>=42",
     # `agent server …` in the `agent` CLI, `datalayer agent-server …`: the commands are
     # built on the reactor's Typer and offered to those CLIs as a plugin.
     "datalayer_reactor>=1.5.1",

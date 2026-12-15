@@ -19,8 +19,8 @@ counts a request as an agent's when its ``User-Agent`` names a family, when it
 asks for Markdown, or when it reaches the MCP endpoint.
 
 A ``User-Agent`` is what a caller says, not proof of who it is: an agent is
-``verified`` only when it proved its identity, which this package does not
-check, so it never claims it.
+``verified`` only when it proved its identity (a signature, an address its
+company publishes, reverse DNS: see ``verify``).
 
 ``Google-Extended`` and ``Applebot-Extended`` are robots.txt tokens only:
 those companies fetch with their ordinary crawlers, so no request names them.

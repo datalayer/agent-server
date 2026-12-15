@@ -201,6 +201,7 @@ def site_check(
         f"  crawlers: {len(crawlers.allow)} let in; denied: {denied} "
         + ("(refused with 403)" if crawlers.enforce else "(asked by robots.txt, not refused)")
     )
+    typer.echo(f"  verification: {_verification_line(loaded)}")
     typer.echo(f"  enrichment: {_enrichment_line(loaded)}")
     proxy = loaded.proxy
     if loaded.upstream is not None:
@@ -227,6 +228,20 @@ def site_check(
             typer.echo(
                 f"    {name}  {operation.method} {operation.path}  [{operation.action_class}]"
             )
+
+
+def _verification_line(loaded) -> str:
+    """Verification in one line: off, or what is checked and what an impersonator is answered."""
+    verification = loaded.verification
+    if not verification.enabled:
+        return "off"
+    if loaded.report is None and not verification.refuse_impersonators:
+        return "not run (nothing reads it: no reporting, impersonators not refused)"
+    answered = "refused with 403" if verification.refuse_impersonators else "served and reported"
+    return (
+        "agents checked by signature, published addresses and reverse DNS "
+        f"(at most {verification.timeout:g} s a request); impersonators {answered}"
+    )
 
 
 def _enrichment_line(loaded) -> str:

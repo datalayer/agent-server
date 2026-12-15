@@ -66,6 +66,7 @@ from .config import AgentServerConfig, ConfigRefused
 from .gate import Gate, GateRequest
 from .openapi import Operation, tool_of, toolset
 from .report import Reporter, Timer, make_event, new_batch_id
+from .verify import identity_of
 
 #: The protocol revisions this endpoint answers, newest first.
 PROTOCOL_VERSIONS: tuple[str, ...] = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -189,6 +190,7 @@ class McpEndpoint:
                 ms=timer.ms(),
                 tool=seen.get("tool"),
                 decision=seen.get("decision"),
+                identity=identity_of(scope),
             )
         )
 

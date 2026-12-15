@@ -46,6 +46,51 @@ def test_site_check_lists_documents_and_tools(tmp_path: Path, policy_file: Path,
     assert "console: only with proxy --console-port, on 127.0.0.1" in result.output
 
 
+def _check(tmp_path: Path, policy_file: Path, **extra) -> str:
+    path = tmp_path / "agent-server.yaml"
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "name": "Shop",
+                "origin": "https://shop.example",
+                "policy": str(policy_file),
+                **extra,
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = CliRunner().invoke(app, ["site", "check", "--config", str(path)])
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+def test_site_check_says_verification_is_not_run_when_nothing_reads_it(
+    tmp_path: Path, policy_file: Path
+) -> None:
+    output = _check(tmp_path, policy_file)
+    assert (
+        "verification: not run (nothing reads it: no reporting, impersonators not refused)"
+        in output
+    )
+
+
+def test_site_check_says_impersonators_are_refused(tmp_path: Path, policy_file: Path) -> None:
+    output = _check(
+        tmp_path,
+        policy_file,
+        verification={"refuse_impersonators": True, "timeout": 1.5},
+    )
+    assert (
+        "verification: agents checked by signature, published addresses and reverse DNS "
+        "(at most 1.5 s a request); impersonators refused with 403"
+    ) in output
+
+
+def test_site_check_says_verification_is_off(tmp_path: Path, policy_file: Path) -> None:
+    output = _check(tmp_path, policy_file, verification={"enabled": False})
+    assert "verification: off" in output
+
+
 def test_site_check_says_why_a_config_is_refused(tmp_path: Path) -> None:
     path = tmp_path / "agent-server.yaml"
     path.write_text(

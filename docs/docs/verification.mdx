@@ -1,0 +1,99 @@
+---
+sidebar_position: 5.5
+title: Verified agents
+slug: /verification
+---
+
+# Verified agents
+
+A `User-Agent` is what a caller says about itself. Anyone can send `GPTBot` in a header. The Agent Server checks that claim against what the agent's company itself publishes, and says what it found of each request:
+
+- **verified**: the request proved it comes from the agent it names;
+- **impersonator**: the request names an agent, and a proof that could be checked says it is not that agent;
+- **unchecked**: the company publishes nothing to check against, or the check could not be made. Never a guess: a check that fails to run calls nobody an impersonator.
+
+Verification runs when something reads its result: with [reporting](./reporting.mdx) on, where each event says what was found, or with `refuse_impersonators`. Otherwise nothing is checked and nothing is fetched.
+
+```yaml
+verification:
+  enabled: true                # the default; false turns every check off
+  refuse_impersonators: false  # the default: an impersonator is served, and reported as one
+  timeout: 2                   # the most a request waits on a check, in seconds
+```
+
+## Three proofs
+
+**A signature** (`signature`). [Web Bot Auth](https://datatracker.ietf.org/doc/draft-meunier-webbotauth-httpsig-protocol/): the agent signs its request (HTTP Message Signatures, RFC 9421, with the tag `web-bot-auth`) with a key its company publishes in a directory at `/.well-known/http-message-signatures-directory`. The Agent Server reads the `Signature-Input`, `Signature` and `Signature-Agent` headers, takes the signer's key from its directory, and verifies the signature. It must cover the site's own name (`@authority` or `@target-uri`) and the `Signature-Agent` header, be in its time (`created`, `expires`, a day at most, a minute of clock difference allowed), and be Ed25519. A signed request is verified whatever its address and whatever its `User-Agent` says.
+
+**A published address** (`address`). Several companies publish, as a JSON file, the addresses their agent fetches from. A request that names the agent from one of them is verified. From any other address it is an impersonator, when the company says the file holds all of its agent's addresses.
+
+**Reverse DNS** (`dns`). The address has a name under the company's documented domain, and that name resolves back to the address (forward-confirmed). A name that does not point back proves nothing: anyone writes the reverse zone of their own addresses.
+
+## What is checked for each agent
+
+| Agent | Proofs | Published by its company at |
+| --- | --- | --- |
+| `GPTBot` | address | `https://openai.com/gptbot.json` |
+| `OAI-SearchBot` | address | `https://openai.com/searchbot.json` |
+| `ChatGPT-User` | address | `https://openai.com/chatgpt-user.json` |
+| ChatGPT agent (signed requests) | signature | `https://chatgpt.com/.well-known/http-message-signatures-directory` |
+| `ClaudeBot`, `Claude-SearchBot`, `Claude-User` | address | `https://claude.com/crawling/bots.json` |
+| `PerplexityBot` | address | `https://www.perplexity.ai/perplexitybot.json` |
+| `Perplexity-User` | address | `https://www.perplexity.ai/perplexity-user.json` |
+| `CCBot` | address, dns | `https://index.commoncrawl.org/ccbot.json`, names under `crawl.commoncrawl.org` |
+| `Amazonbot` | address | `https://amzndevresources.com/amazonbot/amazonbot-ip-addresses.json` |
+| `MistralAI-User` | address | `https://mistral.ai/mistralai-user-ips.json` |
+| `DuckAssistBot` | address | `https://duckduckgo.com/duckassistbot.json` |
+| `Bytespider`, `meta-externalagent`, `meta-externalfetcher`, `cohere-ai` | none | Nothing published in a form a server can read: always unchecked. |
+
+Two things to know:
+
+- A request signed by a known signer whose `User-Agent` names none of the agents above is reported under the signer's own name (`ChatGPT-Agent`).
+- Anthropic says an address on its list is one of its agents'. It does not say the list holds every address they fetch from. So a request naming `ClaudeBot` from an address on the list is verified, and one from elsewhere is unchecked, not an impersonator.
+
+`Google-Extended` and `Applebot-Extended` are `robots.txt` names only: no request carries them, so there is nothing to check. An agent the list does not know is always unchecked.
+
+## Refusing impersonators
+
+With `refuse_impersonators: true`, a request found to be an impersonator is answered `403`, whatever it asks, `/robots.txt` excepted; your site is not asked. With reporting on, the refusal is an `agent.refused` event whose `identity` is `impersonator`. Off by default: an impersonator is served like anyone, and reported as one.
+
+Only an impersonator is refused. A request that could not be checked is always served: a ranges file that does not load, a resolver that does not answer, or a proxy in front that is not named as trusted never closes your site to a real agent.
+
+## The caller's address, behind a proxy
+
+The address checked is the connection's own. A caller can write anything in `X-Forwarded-For`, so that header is not read, unless the connection comes from a proxy you named:
+
+```yaml
+proxy:
+  trusted_proxies: [10.0.0.0/8, 127.0.0.1]
+```
+
+Then the caller's address is the first one in `X-Forwarded-For`, read from the right, that is not a trusted proxy's: the one your own proxy added, not what the caller wrote before it. A chain that cannot be read names nobody.
+
+When the Agent Server runs behind a load balancer or a CDN and `trusted_proxies` does not name it, every request comes from the proxy's private address. Such an address is checked against nothing: every agent is then unchecked by address (a signature still verifies). Name your proxies to have addresses checked.
+
+## What the Agent Server fetches
+
+To check, it fetches the files of the table above, and nothing else:
+
+- only those addresses, over https, at the hosts of that list. Nothing a request carries chooses an address: `Signature-Agent` is read as a name looked up in the list of known signers, never as a URL to fetch. A request naming an unknown signer is unchecked, and nothing is fetched;
+- a host must resolve to public addresses only, the connection goes to the address that was checked, and the certificate must be the host's;
+- no redirect is followed; an answer is read for 5 seconds and 1 MiB at most; a ranges file names at most 20,000 networks, none wider than a company's, and a directory at most 32 keys;
+- a file is kept a day (keys: an hour) and fetched again in the background; one that stops loading is used a week more, then no longer. A fetch that failed is not tried again for 5 minutes. A key a directory does not hold has it read again, once in 5 minutes at most;
+- the proxy settings of the environment are not used for these fetches.
+
+A request waits on a check `timeout` seconds at most (2 by default), and only the first request for an agent waits at all: after that the file is in memory. A machine that cannot reach these hosts checks nothing by address or signature, and every agent is unchecked.
+
+Reverse DNS asks your machine's resolver, on a few threads of its own, 2 seconds at most a lookup. Only a name under the company's domain is resolved forward.
+
+## What is reported
+
+Each event carries `identity` (`verified`, `impersonator` or `unchecked`), and `method` (`signature`, `address` or `dns`) for the first two; `verified` is `true` for a verified agent alone. An event never carries the caller's address, a signature or a key. See [Reporting](./reporting.mdx).
+
+`agent-server site check` prints a `verification:` line: off, not run, or what is checked and what an impersonator is answered.
+
+## Not yet
+
+- Signatures made with other algorithms than Ed25519 (`rsa-pss-sha512`) are unchecked.
+- A signature is accepted for as long as it lives (`expires`): a signed request captured in that time and sent again is verified again. No nonce is remembered.
+- The list of signers and of ranges files is the package's own: none can be added in the configuration.

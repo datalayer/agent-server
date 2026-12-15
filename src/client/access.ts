@@ -17,9 +17,14 @@
  * a 403 to an agent refused. It applies once the website's Agent Server runs
  * with that file (`readAccessApplied` reads it at the website).
  *
- * An agent is known by what its `User-Agent` says: the Agent Server does not
- * check that claim, so nothing here calls an agent verified or an impersonator
- * (`verification` is `none`).
+ * An agent is known by what its `User-Agent` says, and the Agent Server checks
+ * that claim against what the agent's company publishes: a signature (Web Bot
+ * Auth), the addresses it publishes for that agent, reverse DNS. Each agent
+ * carries the proofs that can be checked for it (`verifiedBy`; none when its
+ * company publishes nothing), the figures say how many requests were verified
+ * and how many came from an impersonator (`null` while nothing checked them:
+ * an Agent Server or a service of before), and the owner may have
+ * impersonators refused (`refuseImpersonators`).
  *
  * **Pages.** One page read now as people get it and as agents get it
  * (`readSitePage`), and the Markdown its owner writes for it
@@ -47,8 +52,19 @@ export type AccessSetting = {
   agents: Record<string, AccessDecision>;
   /** Whether an agent refused is answered 403, or only asked by `robots.txt`. */
   enforce: boolean;
+  /**
+   * Whether a request proven not to be the agent it names is answered 403;
+   * `null` for a service that does not know the setting.
+   */
+  refuseImpersonators: boolean | null;
   set: boolean;
 };
+
+/** A proof of who an agent is: its signature, an address its company publishes, reverse DNS. */
+export type VerificationMethod = 'signature' | 'address' | 'dns';
+
+/** The proofs, in the order a page lists them. */
+export const VERIFICATION_METHODS: readonly VerificationMethod[] = ['signature', 'address', 'dns'];
 
 /** One agent the setting speaks of: a known one, or one its owner named. */
 export type AgentFamily = {
@@ -63,6 +79,8 @@ export type AgentFamily = {
   known: boolean;
   /** A `robots.txt` name no request carries: it can be asked, never refused. */
   robotsOnly: boolean;
+  /** The proofs the Agent Server can check for it; none when its company publishes nothing. */
+  verifiedBy: VerificationMethod[];
 };
 
 export type SiteAccess = {
@@ -70,27 +88,47 @@ export type SiteAccess = {
   families: AgentFamily[];
   /** The `crawlers` block the setting makes in the generated configuration. */
   crawlers: { allow: string[]; deny: string[]; enforce: boolean };
-  /** How an agent's identity is checked by the Agent Server: `none` today. */
-  verification: string;
+  /**
+   * How the Agent Server checks who an agent is: the proofs it knows (none for
+   * a service of before), and the first Agent Server release that checks.
+   */
+  verification: { methods: VerificationMethod[]; since: string };
 };
 
-/** What is sent to set it: the whole setting. */
-export type AccessChange = Pick<AccessSetting, 'purposes' | 'agents' | 'enforce'>;
+/**
+ * What is sent to set it: the whole setting. `refuseImpersonators` is left
+ * out for a service that does not know it (it would refuse the whole change).
+ */
+export type AccessChange = Pick<AccessSetting, 'purposes' | 'agents' | 'enforce'> & { refuseImpersonators?: boolean };
 
 export type AppliedState = 'applied' | 'differs' | 'missing' | 'unreachable';
 /** Whether the website's `robots.txt` says, now, what the setting says. */
 export type AccessApplied = { state: AppliedState; path: string; checkedAt: string; differs: string[]; says: string };
 
+/** What was found of who called, for one agent or for all: `null` while nothing checked. */
+export type IdentityFigures = {
+  /** The requests whose agent proved who it is. */
+  verified: number | null;
+  /** The requests that named an agent and were proven not to be it. */
+  impersonators: number | null;
+  /** The requests the Agent Server checked at all: verified, impersonator, or nothing to check against. */
+  checked: number | null;
+};
+
 /**
  * What a website's Agent Server reported of the agents over a period.
- * `refused` is `null` when the service does not count refusals yet.
+ * `refused` is `null` when the service does not count refusals yet;
+ * `verified`, `impersonators` and `checked` are `null` when nothing checked
+ * who called: a service that does not count it, or an Agent Server that does
+ * not check (none of its events said what it found).
  */
-export type AccessFigures = {
+export type AccessFigures = IdentityFigures & {
   days: number;
   requests: number;
-  verified: number;
   refused: number | null;
-  agents: { agent: string; requests: number; refused: number | null }[];
+  /** The verified requests, by the proof that decided each. */
+  verifiedBy: Record<VerificationMethod, number>;
+  agents: ({ agent: string; requests: number; refused: number | null } & IdentityFigures)[];
 };
 
 const count = (value: unknown): number => (Number.isFinite(Number(value)) && Number(value) > 0 ? Math.trunc(Number(value)) : 0);
@@ -102,6 +140,8 @@ const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 const strings = (value: unknown): string[] => list(value).filter((item): item is string => typeof item === 'string' && item !== '');
 const decisionOf = (value: unknown): AccessDecision => (value === 'deny' ? 'deny' : 'allow');
 const purposeOf = (value: unknown): AgentPurpose | '' => (AGENT_PURPOSES.includes(value as AgentPurpose) ? (value as AgentPurpose) : '');
+const methodsOf = (value: unknown): VerificationMethod[] =>
+  VERIFICATION_METHODS.filter(method => list(value).includes(method));
 
 /** A website's access as the service answers it; an answer without its agents is refused. */
 export function siteAccessOf(raw: unknown): SiteAccess {
@@ -121,6 +161,7 @@ export function siteAccessOf(raw: unknown): SiteAccess {
           .map(([token, decision]) => [token, decision as AccessDecision])
       ),
       enforce: access.enforce === true,
+      refuseImpersonators: typeof access.refuse_impersonators === 'boolean' ? access.refuse_impersonators : null,
       set: access.set === true
     },
     families: said.families
@@ -133,10 +174,11 @@ export function siteAccessOf(raw: unknown): SiteAccess {
         decision: decisionOf(family.decision),
         named: family.named === true,
         known: family.known === true,
-        robotsOnly: family.robots_only === true
+        robotsOnly: family.robots_only === true,
+        verifiedBy: methodsOf(family.verified_by)
       })),
     crawlers: { allow: strings(crawlers.allow), deny: strings(crawlers.deny), enforce: crawlers.enforce === true },
-    verification: text(said.verification) || 'none'
+    verification: { methods: methodsOf(record(said.verification).methods), since: text(record(said.verification).since) }
   };
 }
 
@@ -154,15 +196,24 @@ export function accessAppliedOf(raw: unknown): AccessApplied {
 export function accessFiguresOf(raw: unknown): AccessFigures {
   const said = record(raw);
   const totals = record(said.totals);
+  const by = record(said.verified_by);
+  // Nothing checked who called: a service that does not count it, or no event that said so.
+  const checking = count(totals.checked) > 0;
+  const found = (of: Record<string, unknown>): IdentityFigures =>
+    checking
+      ? { verified: count(of.verified), impersonators: count(of.impersonators), checked: count(of.checked) }
+      : { verified: null, impersonators: null, checked: null };
   return {
     days: count(said.days),
     requests: count(totals.requests),
-    verified: count(totals.verified),
     refused: counted(totals.refused),
+    ...found(totals),
+    verifiedBy: { signature: count(by.signature), address: count(by.address), dns: count(by.dns) },
     agents: list(said.agents).map(item => ({
       agent: text(record(item).agent),
       requests: count(record(item).requests),
-      refused: counted(record(item).refused)
+      refused: counted(record(item).refused),
+      ...found(record(item))
     }))
   };
 }
@@ -189,6 +240,33 @@ export function operatorsOf(families: readonly AgentFamily[]): OperatorAgents[] 
   return found;
 }
 
+/** What a change carries of impersonators: the setting as it stands, nothing for a service that does not know it. */
+const impersonatorsOf = (access: SiteAccess): Pick<AccessChange, 'refuseImpersonators'> =>
+  access.access.refuseImpersonators === null ? {} : { refuseImpersonators: access.access.refuseImpersonators };
+
+/** The agents that named themselves and were proven not to be who they said, the most seen first. */
+export const impersonatorsSeen = (figures: Pick<AccessFigures, 'agents'>): { agent: string; impersonators: number; requests: number }[] =>
+  figures.agents
+    .filter(agent => (agent.impersonators ?? 0) > 0)
+    .map(agent => ({ agent: agent.agent, impersonators: agent.impersonators ?? 0, requests: agent.requests }))
+    .sort((one, other) => other.impersonators - one.impersonators || one.agent.localeCompare(other.agent));
+
+/** The requests that were checked and neither verified nor an impersonator's: nothing to check them against, or a check that could not be made. */
+export const uncheckedOf = (figures: IdentityFigures & { requests: number }): number | null =>
+  figures.checked === null ? null : Math.max(0, figures.requests - (figures.verified ?? 0) - (figures.impersonators ?? 0));
+
+/** The setting with a refusal enforced (answered 403) or only asked by `robots.txt`. */
+export function accessWithEnforce(access: SiteAccess, enforce: boolean): AccessChange {
+  const { purposes, agents } = access.access;
+  return { purposes: { ...purposes }, agents: { ...agents }, enforce, ...impersonatorsOf(access) };
+}
+
+/** The setting with impersonators refused or served. Only for a service that knows the setting. */
+export function accessWithImpersonators(access: SiteAccess, refuse: boolean): AccessChange {
+  const { purposes, agents, enforce } = access.access;
+  return { purposes: { ...purposes }, agents: { ...agents }, enforce, refuseImpersonators: refuse };
+}
+
 const purposeOfToken = (families: readonly AgentFamily[], token: string): AgentPurpose | '' =>
   families.find(family => family.token === token)?.purpose ?? '';
 
@@ -205,7 +283,7 @@ export function accessWithAgent(access: SiteAccess, token: string, decision: Acc
   } else {
     next[token] = decision;
   }
-  return { purposes: { ...purposes }, agents: next, enforce };
+  return { purposes: { ...purposes }, agents: next, enforce, ...impersonatorsOf(access) };
 }
 
 /**
@@ -215,7 +293,7 @@ export function accessWithAgent(access: SiteAccess, token: string, decision: Acc
 export function accessWithPurpose(access: SiteAccess, purpose: AgentPurpose, decision: AccessDecision): AccessChange {
   const { purposes, agents, enforce } = access.access;
   const next = Object.fromEntries(Object.entries(agents).filter(([token]) => purposeOfToken(access.families, token) !== purpose));
-  return { purposes: { ...purposes, [purpose]: decision }, agents: next, enforce };
+  return { purposes: { ...purposes, [purpose]: decision }, agents: next, enforce, ...impersonatorsOf(access) };
 }
 
 /** The setting with one agent no longer named: it follows its purpose, or is forgotten. */
@@ -223,7 +301,7 @@ export function accessWithoutAgent(access: SiteAccess, token: string): AccessCha
   const { purposes, agents, enforce } = access.access;
   const next = { ...agents };
   delete next[token];
-  return { purposes: { ...purposes }, agents: next, enforce };
+  return { purposes: { ...purposes }, agents: next, enforce, ...impersonatorsOf(access) };
 }
 
 /** What is wrong with an agent's token, in a sentence, or `''`: as the service checks it. */
@@ -373,7 +451,9 @@ export async function readSiteAccess(client: ServerClientOptions, uid: string): 
 
 /** Set which AI agents may read a website: the whole setting. It is in the website's next generated configuration. */
 export async function setSiteAccess(client: ServerClientOptions, uid: string, change: AccessChange): Promise<SiteAccess> {
-  return siteAccessOf(await ask(client, ACCESS_PATHS.access(uid), 'Which agents may read your website could not be saved', 'PUT', change));
+  const { refuseImpersonators, ...rest } = change;
+  const body = typeof refuseImpersonators === 'boolean' ? { ...rest, refuse_impersonators: refuseImpersonators } : rest;
+  return siteAccessOf(await ask(client, ACCESS_PATHS.access(uid), 'Which agents may read your website could not be saved', 'PUT', body));
 }
 
 /** Whether the website's `robots.txt` says the setting, read now at the website. */
