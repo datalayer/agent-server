@@ -21,7 +21,6 @@ import {
   listReceipts,
   listToolApprovals,
   listTools,
-  markToolApprovalRead,
   originsWith,
   pageLink,
   pathsOf,
@@ -518,17 +517,13 @@ describe('tool approvals', () => {
     expect(asked.map(path)).toEqual(['/tool-approvals?status=pending&agent_id=a1&limit=10', '/tool-approvals/pending/count', '/tool-approvals/ap1']);
   });
 
-  it('approves and rejects with a note and nothing else, and marks read or unread', async () => {
+  it('approves and rejects with a note and nothing else', async () => {
     const { asked, client } = fake({ success: true, approval: { ...approval, status: 'approved' } });
     expect((await approveToolApproval(client, 'ap1', 'Fine.')).status).toBe('approved');
     await rejectToolApproval(client, 'ap1');
-    await markToolApprovalRead(client, 'ap1');
-    await markToolApprovalRead(client, 'ap1', false);
     expect(asked.map(one => [one.method, path(one), one.body])).toEqual([
       ['POST', '/tool-approvals/ap1/approve', { note: 'Fine.' }],
-      ['POST', '/tool-approvals/ap1/reject', {}],
-      ['POST', '/tool-approvals/ap1/mark-read', undefined],
-      ['POST', '/tool-approvals/ap1/mark-unread', undefined]
+      ['POST', '/tool-approvals/ap1/reject', {}]
     ]);
   });
 

@@ -81,10 +81,3 @@ export async function rejectToolApproval(client: ServerClientOptions, approvalId
     await serviceRequest(client, `${TOOL_APPROVALS_BASE_PATH}/${id(approvalId)}/reject`, { method: 'POST', body: note ? { note } : {} })
   );
 }
-
-/** Mark a tool approval read, or unread. */
-export async function markToolApprovalRead(client: ServerClientOptions, approvalId: string, read = true): Promise<ToolApproval> {
-  return approvalOf(
-    await serviceRequest(client, `${TOOL_APPROVALS_BASE_PATH}/${id(approvalId)}/${read ? 'mark-read' : 'mark-unread'}`, { method: 'POST' })
-  );
-}
