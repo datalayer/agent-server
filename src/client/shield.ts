@@ -255,7 +255,8 @@ export const SHIELD_PATHS = {
   keys: '/keys',
   approvals: '/approvals',
   resolveApproval: (holdId: string): string => `/approvals/${id(holdId)}/resolve`,
-  telemetry: '/telemetry'
+  telemetry: '/telemetry',
+  purchasing: (organizationUid: string): string => `/purchasing/${id(organizationUid)}`
 } as const;
 
 /** A page of items; an answer without its items is refused. */
@@ -334,3 +335,64 @@ export type ShieldTelemetryFilters = ShieldScope & { since?: string; until?: str
 /** How many decisions, by decision, tool, server and agent, and over time. */
 export const readTelemetry = (client: ServerClientOptions, filters: ShieldTelemetryFilters = {}): Promise<ShieldTelemetry> =>
   serverRequest<ShieldTelemetry>(client, SHIELD_PATHS.telemetry, { query: { ...filters } });
+
+// --- purchasing --------------------------------------------------------------------------------
+
+/** A purchasing budget: `amount` in minor units, per period, counted per person or for the whole organization. */
+export interface PurchasingBudget {
+  amount: number;
+  currency: string;
+  period: 'day' | 'week' | 'month';
+  counted: 'person' | 'organization';
+}
+
+/** Which suppliers an agent may buy from: any, or only the listed domains (one domain is "just one supplier"). */
+export type PurchasingSuppliers = { allowed: 'any' } | { allowed: 'listed'; domains: string[] };
+
+/**
+ * An organization's `purchasing` rule, as IAM keeps it in its MCP policy: a
+ * budget, suppliers, or both. With no budget, `within_budget` and
+ * `over_budget` do not apply; no `suppliers` is any supplier.
+ */
+export interface PurchasingPolicy {
+  budget?: PurchasingBudget;
+  suppliers?: PurchasingSuppliers;
+  within_budget?: 'ask' | 'allow';
+  over_budget?: 'refuse' | 'ask_owner';
+}
+
+/** What a purchase became, as the person sees it. */
+export type PurchaseStatus = 'supplier_not_approved' | 'over_the_budget' | 'waiting_for_the_person' | 'bought' | 'declined';
+
+/** One person's (or the organization's) spending in the period, in minor units. */
+export interface PurchasingSpent {
+  subject: string;
+  name?: string;
+  amount: number;
+  currency: string;
+}
+
+/** One purchase asked by an agent for a person. */
+export interface PurchasingOrder {
+  at: string;
+  who: string;
+  who_name?: string;
+  merchant: string;
+  amount: number;
+  currency: string;
+  status: PurchaseStatus;
+  summary?: string;
+  decided_by?: 'policy' | 'person' | 'owner';
+}
+
+/** What an organization's owner reads of its purchasing. */
+export interface PurchasingReading {
+  policy: PurchasingPolicy | null;
+  period: { start: string; end: string };
+  spent: PurchasingSpent[];
+  purchases: PurchasingOrder[];
+}
+
+/** An organization's purchasing policy, this period's spending and who ordered what: for its owners only. */
+export const readPurchasing = (client: ServerClientOptions, organizationUid: string): Promise<PurchasingReading> =>
+  serverRequest<PurchasingReading>(client, SHIELD_PATHS.purchasing(organizationUid));
