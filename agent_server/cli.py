@@ -37,12 +37,16 @@ app = Typer(
     ),
     short_help="Put an agent server in front of your website and API.",
     no_args_is_help=True,
+    # A crash never prints the values a command held (a key, a token).
+    pretty_exceptions_show_locals=False,
 )
 
 site_app = Typer(
     name="site",
     help="Read an agent-server.yaml and say what it serves.",
     no_args_is_help=True,
+    # A crash never prints the values a command held (a key, a token).
+    pretty_exceptions_show_locals=False,
 )
 app.add_typer(site_app)
 
