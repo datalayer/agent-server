@@ -507,7 +507,7 @@ describe('the records', () => {
 });
 
 describe('tool approvals', () => {
-  const approval = { id: 'ap1', agent_id: 'a1', tool_name: 'send_mail', status: 'pending', read: false, note: null };
+  const approval = { uid: 'ap1', agent_id: 'a1', tool_name: 'send_mail', status: 'pending', read: false, note: null };
 
   it('lists them, counts those pending and reads one', async () => {
     const { asked, client } = fake({ success: true, total: 4, approvals: [approval], count: 2, ...approval });

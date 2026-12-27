@@ -18,7 +18,7 @@ export const TOOL_APPROVALS_BASE_PATH = '/api/ai-agents/v1/tool-approvals';
 
 /** An approval as the service keeps it; its other fields are the service's own. */
 export interface ToolApproval {
-  id: string;
+  uid: string;
   agent_id?: string;
   tool_name?: string;
   tool_args?: Record<string, unknown>;
@@ -36,7 +36,7 @@ const id = encodeURIComponent;
 
 const approvalOf = (answer: unknown): ToolApproval => {
   const approval = recordOf(answer).approval;
-  if (typeof recordOf(approval).id !== 'string') {
+  if (typeof recordOf(approval).uid !== 'string') {
     throw new Error('The service answered the approval without it.');
   }
   return approval as ToolApproval;
