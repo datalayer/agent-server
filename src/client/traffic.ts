@@ -52,7 +52,8 @@ export type TrafficCounts = { turns: number; sessions: number; stopped: number; 
 
 export type AgentTraffic = TrafficCounts & { deploymentUid: string; slug: string; name: string; target: string };
 
-export type Conversation = { at: string; title: string; turns: number; deploymentUid: string; slug: string; name: string };
+/** A conversation lately: its session's `name` and the agent's (`agentName`). */
+export type Conversation = { at: string; name: string; turns: number; deploymentUid: string; slug: string; agentName: string };
 
 /** What reached the business's published agents, as the service counts it (`GET …/server/traffic`). */
 export type ServerTraffic = {
@@ -139,11 +140,11 @@ export function serverTrafficOf(raw: Record<string, unknown>): ServerTraffic {
       const said = record(item);
       return {
         at: text(said.at),
-        title: text(said.title),
+        name: text(said.name),
         turns: count(said.turns),
         deploymentUid: text(said.deployment_uid),
         slug: text(said.slug),
-        name: text(said.name)
+        agentName: text(said.agent_name)
       };
     }),
     byVia: (Array.isArray(raw.by_via) ? raw.by_via : []).map(item => {

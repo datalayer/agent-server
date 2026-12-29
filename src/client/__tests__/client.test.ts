@@ -171,7 +171,7 @@ describe('traffic and agent files', () => {
     per_day: [{ day: '2026-12-13', turns: 3 }, { day: '2026-12-14', turns: '4' }],
     last_7: { turns: 7, sessions: 2, stopped: 1, refused: -3 },
     agents: [{ deployment_uid: 'd1', slug: 'helper', name: 'Helper', target: 'hosted', turns: 7, sessions: 2 }],
-    latest: [{ at: '2026-12-14T15:02:00Z', title: 'Price', turns: 2, deployment_uid: 'd1', slug: 'helper', name: 'Helper' }],
+    latest: [{ at: '2026-12-14T15:02:00Z', name: 'Price', turns: 2, deployment_uid: 'd1', slug: 'helper', agent_name: 'Helper' }],
     by_via: [{ via: 'unknown', turns: 9 }, { via: 'mcp', turns: 2, per_day: [{ day: '2026-12-14', turns: 2 }] }, { via: 'a2a', turns: 0 }],
     visitors: { turns: 5, conversations: 2, stopped: 0 },
     feedback: { worked: 3, partly: 1 },
@@ -197,6 +197,7 @@ describe('traffic and agent files', () => {
     expect(intentRowsOf(traffic).map(intent => intent.operation)).toEqual(['search', '(other)']);
     expect(viaRowsOf(traffic).map(via => via.via)).toEqual(['mcp', 'unknown']);
     expect(traffic.agents[0]).toMatchObject({ deploymentUid: 'd1', stopped: 0, refused: 0 });
+    expect(traffic.latest).toEqual([{ at: '2026-12-14T15:02:00Z', name: 'Price', turns: 2, deploymentUid: 'd1', slug: 'helper', agentName: 'Helper' }]);
   });
 
   it('reads the recent window, who called each operation and whose each report is, when the service says them', () => {
